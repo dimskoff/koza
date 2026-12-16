@@ -81,3 +81,16 @@ before opening the new server to traffic.
   for an obsolete token, 404 for a deleted link). A retry without an id, or
   after expiry or restart, is a new opening. When the live state limit is
   reached the service may return 503 instead of evicting valid decisions.
+
+## Reproduce the local storage workload
+
+Run `node --test server/bench/storage.cjs` from the repository root with the
+API dependencies installed. This opt-in test creates temporary legacy
+snapshots of 1,000, 10,000 and 50,000 synthetic links, imports each in an
+isolated loopback API process and measures 45 consecutive resolve + health
+pairs after warm-up. It repeats the same workload alongside a paced 11.75 MiB
+HTTP relay, verifying the downloaded bytes by SHA-256. Output reports pair
+median, p95 and maximum latency, plus API event-loop p95 and maximum delay
+in milliseconds (1 ms sampling resolution). Startup and import time are not
+part of the per-request timings. Compare runs on the same host and volume:
+these timings are neither a throughput test nor a production guarantee.
