@@ -17,6 +17,7 @@
 
 "use strict";
 
+const { isIP } = require("node:net");
 const LOOKUP_TIMEOUT_MS = 1500;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 20_000;
@@ -86,13 +87,12 @@ const DATACENTER_RE = new RegExp(
   "i",
 );
 
-const cache = new Map(); // ip → { at, value }
-const inflight = new Map(); // ip → Promise
-
-const UNKNOWN = Object.freeze({ country: "", vpn: false, datacenter: false, org: "", source: "none" });
+// An unavailable lookup is neither a positive nor a negative match.
+const UNKNOWN = Object.freeze({ country: null, vpn: null, datacenter: null, source: "none" });
+const countryOf = (v) => typeof v === "string" && /^[a-z]{2}$/i.test(v) ? v.toUpperCase() : null;
 
 function isPublicIp(ip) {
-  if (!ip || ip === "unknown") return false;
+  if (typeof ip !== "string" || !isIP(ip)) return false;
   const v4 = ip.replace(/^::ffff:/, "");
   if (/^\d+\.\d+\.\d+\.\d+$/.test(v4)) {
     const [a, b] = v4.split(".").map(Number);
@@ -108,7 +108,7 @@ function isPublicIp(ip) {
     );
   }
   const v6 = ip.toLowerCase();
-  return !(v6 === "::1" || v6 === "::" || /^f[cd]/.test(v6) || /^fe80/.test(v6));
+  return !(v6 === "::1" || v6 === "::" || /^f[cd]|^fe[89ab]|^ff/.test(v6));
 }
 
 async function getJson(url) {
@@ -120,41 +120,39 @@ async function getJson(url) {
   return r.json();
 }
 
-async function viaProxycheck(ip) {
+async function viaProxycheck(ip, readJson) {
   const key = PROXYCHECK_KEY ? `&key=${encodeURIComponent(PROXYCHECK_KEY)}` : "";
-  const data = await getJson(`https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1${key}`);
+  const data = await readJson(`https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1${key}`);
   const row = data && data[ip];
   if (!row || (data.status !== "ok" && data.status !== "warning")) throw new Error("no answer");
   const org = `${row.provider || ""} ${row.organisation || ""}`.trim();
-  const vpn = row.vpn === "yes" || row.proxy === "yes";
+  const verdicts = [row.vpn, row.proxy];
+  const vpn = verdicts.includes("yes") ? true : verdicts.includes("no") ? false : null;
+  const hosting = /hosting|data\s*cent(?:er|re)/i.test(String(row.type || ""));
   return {
-    country: String(row.isocode || "").toUpperCase(),
+    country: countryOf(row.isocode),
     vpn,
-    datacenter: DATACENTER_RE.test(org) || /hosting|business/i.test(String(row.type || "")),
-    org,
+    datacenter: hosting || (org ? DATACENTER_RE.test(org) : null),
     source: "proxycheck.io",
   };
 }
 
-async function viaIpwho(ip) {
-  const data = await getJson(`https://ipwho.is/${encodeURIComponent(ip)}`);
+async function viaIpwho(ip, readJson) {
+  const data = await readJson(`https://ipwho.is/${encodeURIComponent(ip)}`);
   if (!data || data.success === false) throw new Error("no answer");
   const org = `${data.connection?.org || ""} ${data.connection?.isp || ""}`.trim();
-  const datacenter = DATACENTER_RE.test(org);
   return {
-    country: String(data.country_code || "").toUpperCase(),
-    /* no VPN verdict here — a datacenter exit is the best available signal */
-    vpn: datacenter,
-    datacenter,
-    org,
+    country: countryOf(data.country_code),
+    vpn: null, // A hosting ASN is not a VPN verdict.
+    datacenter: org ? DATACENTER_RE.test(org) : null,
     source: "ipwho.is",
   };
 }
 
-async function lookupUncached(ip) {
+async function lookupUncached(ip, readJson) {
   for (const provider of [viaProxycheck, viaIpwho]) {
     try {
-      return await provider(ip);
+      return await provider(ip, readJson);
     } catch {
       /* try the next one */
     }
@@ -162,22 +160,49 @@ async function lookupUncached(ip) {
   return UNKNOWN;
 }
 
-/** { country: "DE", vpn, datacenter, org, source } — never throws */
-async function lookupIp(ip) {
-  if (DISABLED || !isPublicIp(ip)) return UNKNOWN;
-  const hit = cache.get(ip);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
-  if (inflight.has(ip)) return inflight.get(ip);
+function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.now } = {}) {
+  const cache = new Map();
+  const inflight = new Map();
+  let stopped = false;
 
-  const p = lookupUncached(ip).then((value) => {
-    inflight.delete(ip);
-    if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
-    /* don't pin a failed lookup for an hour — retry in a minute */
-    cache.set(ip, { at: value.source === "none" ? Date.now() - CACHE_TTL_MS + 60_000 : Date.now(), value });
-    return value;
-  });
-  inflight.set(ip, p);
-  return p;
+  function prune() {
+    const current = now();
+    for (const [ip, entry] of cache) {
+      if (entry.expiresAt <= current) cache.delete(ip);
+    }
+    return cache.size;
+  }
+  // Old addresses must disappear even when the same visitor never returns.
+  const timer = disabled ? null : setInterval(prune, 60_000).unref();
+
+  async function lookupIp(ip) {
+    if (stopped || disabled || !isPublicIp(ip)) return UNKNOWN;
+    const hit = cache.get(ip);
+    if (hit && now() < hit.expiresAt) return hit.value;
+    if (inflight.has(ip)) return inflight.get(ip);
+    if (inflight.size >= CACHE_MAX) return UNKNOWN;
+    const request = lookupUncached(ip, readJson).then((value) => {
+      inflight.delete(ip);
+      if (stopped) return UNKNOWN;
+      cache.delete(ip);
+      if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
+      const ttl = value.source === "none" ? 60_000 : CACHE_TTL_MS;
+      cache.set(ip, { expiresAt: now() + ttl, value });
+      return value;
+    });
+    inflight.set(ip, request);
+    return request;
+  }
+
+  function dispose() {
+    stopped = true;
+    clearInterval(timer);
+    cache.clear();
+    inflight.clear();
+  }
+
+  return { lookupIp, prune, dispose };
 }
 
-module.exports = { lookupIp, isPublicIp, DATACENTER_RE };
+const { lookupIp } = createGeoLookup();
+module.exports = { lookupIp, createGeoLookup, isPublicIp, DATACENTER_RE };
