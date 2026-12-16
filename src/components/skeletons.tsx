@@ -7,13 +7,13 @@ import { useEffect, useState, type ReactNode } from "react";
    inputs, labels, or focusable controls during a product switch. */
 export function ShortenerSkeleton() {
   return (
-    <div className="kz-edge w-full p-3" aria-hidden="true">
-      <div className="flex items-center gap-3">
-        <span className="ml-2 h-4 w-1/3 rounded bg-white/[0.07]" />
-        <span className="ml-auto h-11 w-28 rounded-xl bg-white/[0.09]" />
+    <div className="kz-edge w-full px-3 pt-3 pb-1.5 sm:px-4 sm:pt-4 sm:pb-2" aria-hidden="true">
+      <div className="flex flex-col gap-2.5 min-[500px]:flex-row">
+        <span className="h-[52px] rounded-xl bg-white/[0.05] min-[500px]:flex-1" />
+        <span className="min-h-12 rounded-xl bg-white/[0.09] min-[500px]:w-40" />
       </div>
-      <div className="mt-4 flex h-7 items-center gap-4 px-2">
-        <span className="h-3 w-24 rounded bg-white/[0.05]" />
+      <div className="mt-1.5 flex h-11 items-center gap-5 px-2">
+        <span className="h-3 w-28 rounded bg-white/[0.05]" />
         <span className="h-3 w-14 rounded bg-white/[0.05]" />
       </div>
     </div>
@@ -22,11 +22,17 @@ export function ShortenerSkeleton() {
 
 export function TransferSkeleton() {
   return (
-    <div className="kz-edge flex w-full flex-col items-center justify-center gap-4 py-12" aria-hidden="true">
-      <span className="size-14 rounded-2xl bg-white/[0.06]" />
-      <span className="h-5 w-36 rounded-md bg-white/[0.08]" />
-      <span className="h-3 w-44 rounded bg-white/[0.05]" />
-      <span className="h-11 w-32 rounded-xl bg-white/[0.09]" />
+    <div className="kz-edge w-full" aria-hidden="true">
+      <div className="flex flex-col items-center py-[clamp(24px,4vw,36px)]">
+        <span className="aspect-[124/90] w-[clamp(88px,14vw,110px)] rounded-2xl bg-white/[0.06]" />
+        <span className="mt-4 h-5 w-36 rounded-md bg-white/[0.08]" />
+        <span className="mt-3 h-3 w-44 rounded bg-white/[0.05]" />
+        <span className="mt-6 h-11 w-36 rounded-xl bg-white/[0.09]" />
+      </div>
+      <div className="flex flex-col items-center gap-4 border-t border-[var(--kz-hairline)] px-4 py-4 sm:flex-row sm:justify-between sm:px-6">
+        <span className="h-4 w-32 rounded bg-white/[0.06]" />
+        <span className="h-11 w-full rounded-xl bg-white/[0.05] sm:w-64" />
+      </div>
     </div>
   );
 }

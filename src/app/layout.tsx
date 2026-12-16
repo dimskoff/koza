@@ -3,6 +3,7 @@ import type { Metadata, Viewport } from "next";
 import { connection } from "next/server";
 import { ARRIVAL_SCRIPT } from "@/lib/arrival";
 import { getSite } from "@/lib/site";
+// Self-hosted WOFF2 subsets. Preserve the package license at /licenses/geist-OFL.txt.
 import "@fontsource-variable/geist";
 import "./globals.css";
 

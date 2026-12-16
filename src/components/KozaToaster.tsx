@@ -8,15 +8,17 @@ export function KozaToaster() {
   return (
     <Toaster
       position="bottom-right"
+      theme="dark"
       gap={8}
       toastOptions={{
         style: {
-          background: "rgba(17,18,20,0.92)",
-          border: "1px solid rgba(255,255,255,0.1)",
-          color: "#e6e6e6",
+          background: "var(--kz-graphite)",
+          border: "1px solid var(--kz-hairline)",
+          color: "var(--kz-mist)",
           borderRadius: "12px",
-          fontFamily: "var(--font-geist-mono), monospace",
-          fontSize: "13px",
+          fontFamily: "var(--font-geist-sans)",
+          fontSize: "14px",
+          overflowWrap: "anywhere",
           boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
         },
       }}
