@@ -51,7 +51,8 @@ function httpsProbe(url, ca) {
   return new Promise((resolve, reject) => {
     httpsGet(url, { ca, family: 4, signal: AbortSignal.timeout(2000) }, (res) => {
       res.once("error", reject);
-      res.once("end", () => resolve(res));
+      const probe = { statusCode: res.statusCode, headers: res.headers, authorized: res.socket.authorized };
+      res.once("end", () => resolve(probe));
       res.resume();
     }).once("error", reject);
   });
@@ -78,7 +79,7 @@ async function startCaddy(directory, apiPort, webPort, site, box) {
   await ready(caddy, box + "/policy", caFile);
   const ca = await readFile(caFile);
   const policy = await httpsProbe(site + "/policy", ca);
-  assert.ok(policy.socket.authorized, "Fixture needs a valid TLS chain");
+  assert.ok(policy.authorized, "Fixture needs a valid TLS chain");
   assert.equal(policy.headers["strict-transport-security"], "max-age=31536000; includeSubDomains");
   assert.equal(policy.headers["referrer-policy"], "no-referrer");
   const boxRedirect = await httpsProbe(site + "/box", ca);
@@ -163,7 +164,7 @@ async function main() {
         Object.assign(browserEnv, { E2E_TLS_LOCAL: "1", NODE_EXTRA_CA_CERTS: caFile });
         await run("scripts/test-comprehensive.js", {
           KOZA_HTTP: box, KOZA_SIGNAL: box.replace(/^https:/, "wss:") + "/signal",
-          KOZA_ADMIN_KEY: admin, NODE_EXTRA_CA_CERTS: caFile,
+          KOZA_ADMIN_KEY: admin, NODE_EXTRA_CA_CERTS: caFile, KOZA_TEST_FRONTEND: "1",
         });
       }
       await run("scripts/e2e-links.js", browserEnv);

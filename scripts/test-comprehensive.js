@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { request, run, SIGNAL, wsOpen } = require("./test-support");
+const viaWeb = process.env.KOZA_TEST_FRONTEND === "1";
 
 async function sendBuffered(client, buffer) {
   const deadline = Date.now() + 10_000;
@@ -257,7 +258,14 @@ run(async () => {
   ok("GET /api/v1/links/:slug masks url as null when password-protected", inspectJson.link?.url === null && inspectJson.link?.password === true);
 
   const directGet = await request(`/${lockedSlug}`, { redirect: "manual" });
-  ok("Direct GET /:slug blocks 302 redirect on password-protected link (403)", directGet.status === 403);
+  if (viaWeb) {
+    const body = await directGet.text();
+    ok("Web route renders an unlock form without exposing its destination",
+      directGet.status === 200 && !directGet.headers.has("location") &&
+      body.includes('aria-label="Link password"') && !body.includes("https://secret.example.com/vault"));
+  } else {
+    ok("Direct GET /:slug blocks 302 redirect on password-protected link (403)", directGet.status === 403);
+  }
 
   const wrongUnlock = await request(`/api/v1/links/${lockedSlug}/unlock`, {
     method: "POST",
@@ -404,7 +412,13 @@ run(async () => {
   const appJson = await appRes.json();
   ok("App scheme accepted as typed (201)", appRes.status === 201 && appJson.link?.url === "happ://add/abc123?x=1");
   const appRedirect = await request(`/${appJson.link?.slug}`, { redirect: "manual" });
-  ok("App scheme link redirects (302 → happ://)", appRedirect.status === 302 && appRedirect.headers.get("location") === "happ://add/abc123?x=1");
+  if (viaWeb) {
+    const body = await appRedirect.text();
+    ok("Web route offers app links without automatic external navigation",
+      appRedirect.status === 200 && !appRedirect.headers.has("location") && body.includes('href="happ://add/abc123?x=1"'));
+  } else {
+    ok("App scheme link redirects (302 → happ://)", appRedirect.status === 302 && appRedirect.headers.get("location") === "happ://add/abc123?x=1");
+  }
   ok("mailto: accepted (201)", (await shorten("mailto:hi@example.com")).status === 201);
   const evilCors = await request(`/api/v1/stats`, { headers: { origin: "https://evil.example" } });
   ok("Foreign Origin gets no CORS header", evilCors.headers.get("access-control-allow-origin") === null);
@@ -516,7 +530,9 @@ run(async () => {
   ok("Right rule password opens the destination", d8.type === "redirect" && d8.url === "https://example.com/main");
 
   const direct10 = await request(`/${s10}?src=tg`, { redirect: "manual", headers: DESKTOP });
-  ok("Direct GET applies rules too (302 → t.me)", direct10.status === 302 && direct10.headers.get("location") === "https://t.me/koza");
+  const redirectStatus = viaWeb ? 307 : 302;
+  ok(`GET applies rules too (${redirectStatus} → t.me)`,
+    direct10.status === redirectStatus && direct10.headers.get("location") === "https://t.me/koza");
 
   const r10b = await mkLink({
     url: "https://example.com/b",
