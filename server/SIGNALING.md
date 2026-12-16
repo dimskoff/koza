@@ -67,6 +67,29 @@ The compatibility paths are deliberately separate: v1 `xfer` supports
 permits raw messages up to 256 KiB within the declared file size. The older
 primary receiver join accepts a password once. Do not mix formats in a pair.
 
+### Optional ordered DataChannel envelope (KZF1)
+
+The WebSocket format and file sequence numbers do not change. On an ordered
+reliable DataChannel the receiver advertises a JSON
+`{ "type": "dc-framing", "v": 1, "limit": 16384 }`. Each side caps its
+SCTP `maxMessageSize` at 65,536 bytes including all headers; zero, infinity
+and absent values use that ceiling. The sender replies on the same channel
+with its own `limit` and `size`, the smaller of the two limits. This selection
+is immutable for the channel. The supported minimum is 128 bytes. Without a
+valid offer within 850 ms, only ordinary v2 packets that fit are allowed:
+a sender may fall back to WS if authorized, never in direct-only mode.
+A peer that predates the extension ignores the optional JSON message.
+
+If the complete v2 packet fits, send it unchanged. Otherwise divide that packet
+(including its original 12-byte header) into consecutive pieces of `size - 12`
+bytes, with a possibly shorter last piece. Each has three little-endian uint32
+fields: magic `0x4b5a4631`, total v2 packet length, byte offset in that packet.
+The receiver reassembles one packet at a time, never more than 65,536 bytes,
+before normal length, sequence, digest and progress processing. All envelope
+headers count toward backpressure but not payload counters. A failed
+DataChannel discards any unfinished assembly; a retry uses the same logical
+v2 sequence, including when it travels by WebSocket.
+
 ## HTTP relay and counters
 
 The public HTTP path is `/api/v1/box/stream/{code}/{index}`. A single GET
