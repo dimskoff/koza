@@ -58,6 +58,7 @@ test("the web build imports the public contract and copies standalone assets jus
   assert.ok(docker.includes("oven/bun:" + version + "-alpine"));
   assert.match(docker, /bun install --frozen-lockfile/);
   assert.match(contents(".dockerignore"), /^!server\/contract\.json$/m);
+  assert.match(contents(".dockerignore"), /^!server\/public-origins\.js$/m);
   assert.match(contents(".dockerignore"), /^!scripts\/prepare-standalone\.mjs$/m);
   assert.match(contents("server/Dockerfile"), /COPY \*\.js contract\.json/);
   assert.match(contents("server/Dockerfile"), /\/healthz/);

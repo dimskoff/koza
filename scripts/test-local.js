@@ -100,6 +100,7 @@ async function main() {
     if (browser) {
       const web = launch(".next/standalone/server.js", { HOSTNAME: host, PORT: String(webPort) });
       await ready(web, box + "/policy");
+      await run("scripts/e2e-links.js", { E2E_BASE: box, E2E_WEB_ORIGIN: site });
       await run("scripts/e2e-transfer.js", { E2E_BASE: box, E2E_WEB_ORIGIN: site, E2E_MODE: "relay" });
       await run("scripts/e2e-transfer.js", { E2E_BASE: box, E2E_WEB_ORIGIN: site, E2E_MODE: "direct" });
     } else if (process.argv.includes("--signal")) {

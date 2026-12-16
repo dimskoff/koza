@@ -211,8 +211,13 @@ npm run test:browser    # standalone browser tests, local ICE only, no external 
 
 No manually started server or existing database is required for these checks.
 Use `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select an installed Chromium-compatible
-binary instead of downloading one. The browser checks compare SHA-256 digests,
+binary instead of downloading one. The browser checks cover protected link creation,
+QR keyboard focus, private history, unlocking and missing links at 320px. The
+transfer checks compare SHA-256 digests,
 client route counters and actual relay bytes, then check room and socket cleanup.
+
+For the optional storage workload (1k, 10k and 50k synthetic links with and
+without a concurrent relay), see [storage benchmarks](./server/STORAGE.md#reproduce-the-local-storage-workload).
 
 Project layout:
 
@@ -223,7 +228,8 @@ server/storage.js       SQLite owner, counters and verified JSON import
 src/app/                Next.js routes (api/v1/[[...path]] is a thin proxy)
 src/components/koza/    shortener UI
 src/components/box/     file transfer UI + WebRTC engine (webrtc.ts)
-src/lib/site.ts         runtime domain config shared by server and client
+server/public-origins.js  origin parsing shared by the API and Next.js
+src/lib/site.ts         runtime web config shared by server and client
 infra/                  Caddyfile, Dokploy compose, coturn config
 ```
 
