@@ -214,20 +214,23 @@ run(async () => {
   const streamPayload = crypto.randomBytes(STREAM_SIZE);
   const streamSrcHash = crypto.createHash("sha256").update(streamPayload).digest("hex");
 
-  const [getResponse, postResponse] = await Promise.all([
-    request(streamPath),
+  // The sender receives its acknowledgement only after the download has
+  // flushed. Drain the body concurrently, even beyond the socket buffer.
+  const [{ status: getStatusCode, body: assembledStream }, postResponse] = await Promise.all([
+    request(streamPath).then(async (response) => ({
+      status: response.status, body: Buffer.from(await response.arrayBuffer()),
+    })),
     request(streamPath, {
       method: "POST",
       headers: { "x-koza-token": token5, "content-type": "application/octet-stream" },
       body: streamPayload,
     }),
   ]);
-  const assembledStream = Buffer.from(await getResponse.arrayBuffer());
   const postJson = await postResponse.json();
-  const getStatusCode = getResponse.status;
   const streamDstHash = crypto.createHash("sha256").update(assembledStream).digest("hex");
 
-  ok("HTTP cut-through stream POST & GET succeeded", postJson.ok === true && getStatusCode === 200);
+  ok("HTTP cut-through stream POST & GET succeeded", postResponse.status === 200 &&
+    postJson.ok === true && postJson.result === "forwarded" && postJson.bytes === STREAM_SIZE && getStatusCode === 200);
   ok("HTTP cut-through stream SHA-256 integrity verified", streamSrcHash === streamDstHash);
 
   console.log("\n── Test 6: Telemetry /api/v1/stats ──");
