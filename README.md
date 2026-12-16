@@ -207,6 +207,7 @@ npm test                # isolated API: signaling, complete relay suite, docs an
 npm run build
 node node_modules/playwright/cli.js install chromium
 npm run test:browser    # standalone browser tests, local ICE only, no external assets
+npm run test:framing    # include Chromium SCTP boundary, smaller limits and failover
 ```
 
 No manually started server or existing database is required for these checks.
@@ -215,6 +216,17 @@ binary instead of downloading one. The browser checks cover protected link creat
 QR keyboard focus, private history, unlocking and missing links at 320px. The
 transfer checks compare SHA-256 digests,
 client route counters and actual relay bytes, then check room and socket cleanup.
+
+Set `KOZA_TEST_BROWSER=firefox` or `KOZA_TEST_BROWSER=webkit` and install the matching
+Playwright engine to run the browser checks in a different engine. Playwright
+WebKit on Windows does not provide WebRTC: it tests relay and refusal of
+direct-only rooms, not Safari's WebRTC implementation.
+
+With an official Caddy binary, set `KOZA_TEST_CADDY` to its path and run
+`npm run test:tls`. It uses the repository's Caddy routing, temporary local
+certificates, and fresh loopback services. It checks signed HTTPS, HTTP
+cut-through, WSS, short-link routing and browser transfers without installing
+a system trust certificate or contacting public servers.
 
 For the optional storage workload (1k, 10k and 50k synthetic links with and
 without a concurrent relay), see [storage benchmarks](./server/STORAGE.md#reproduce-the-local-storage-workload).

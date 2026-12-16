@@ -16,6 +16,7 @@ const host = "127.0.0.1";
 const children = new Set();
 const browser = process.argv.includes("--browser");
 const tls = process.argv.includes("--tls");
+const framing = process.argv.includes("--framing");
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/^(?:KOZA_|E2E_|PORT$|HOSTNAME$)/i.test(name)));
 env.NEXT_TELEMETRY_DISABLED = "1";
@@ -170,6 +171,13 @@ async function main() {
       await run("scripts/e2e-links.js", browserEnv);
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "relay" });
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "direct" });
+      if (framing) {
+        for (const [scenario, mode] of [["boundary", "direct"], ["small", "direct"], ["mixed", "relay"]]) {
+          await run("scripts/e2e-transfer.js", {
+            ...browserEnv, KOZA_TEST_BROWSER: "chromium", E2E_MODE: mode, E2E_FRAMING: scenario,
+          });
+        }
+      }
     } else if (process.argv.includes("--signal")) {
       await run("scripts/test-signal.js");
     } else if (process.argv.includes("--comprehensive")) {

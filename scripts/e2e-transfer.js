@@ -15,6 +15,8 @@ async function main() {
   const api = testOrigin(process.env.KOZA_HTTP);
   const site = testOrigin(process.env.E2E_WEB_ORIGIN || base);
   const mode = process.env.E2E_MODE || "relay";
+  const framing = process.env.E2E_FRAMING;
+  const framingFixture = framing ? require("./rtc-framing-fixture") : undefined;
   assert.ok(["relay", "direct"].includes(mode), "E2E_MODE must be relay or direct");
   const payload = randomBytes(6 * 1024 * 1024);
   const digest = createHash("sha256").update(payload).digest("hex");
@@ -46,9 +48,10 @@ async function main() {
         external.add(url.origin);
         return route.abort();
       });
-      if (mode === "relay") {
+      if (mode === "relay" && !framing) {
         await context.addInitScript(() => { globalThis.RTCPeerConnection = undefined; });
       }
+      if (framingFixture) await framingFixture.configureFraming(context, role, framing);
       const page = await context.newPage();
       page.setDefaultTimeout(20_000);
       page.on("pageerror", (e) => errors.push(role + ": " + e.message));
@@ -166,7 +169,9 @@ async function main() {
       ws: Number(d.ws), unknown: Number(d.unknown),
     }));
     const relayed = (await stats()).payload - before.payload;
-    verifyRoute({ mode, traffic, bytes, sent, received, relayed });
+    const route = { mode, traffic, bytes, sent, received, relayed };
+    if (framingFixture) await framingFixture.verifyFraming(sender, receiver, framing, route);
+    else verifyRoute(route);
     const [closed] = await Promise.all([
       sender.waitForResponse((response) =>
         new URL(response.url()).pathname === "/api/v1/box/rooms/" + code && response.request().method() === "DELETE"),

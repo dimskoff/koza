@@ -23,6 +23,7 @@
     "test": "node scripts/test-local.js",
     "test:browser": "node scripts/test-local.js --browser",
     "test:tls": "node scripts/test-local.js --browser --tls",
+    "test:framing": "node scripts/test-local.js --browser --framing",
     "test:signal": "node scripts/test-local.js --signal",
     "test:comprehensive": "node scripts/test-local.js --comprehensive"
   },
