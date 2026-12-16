@@ -61,3 +61,21 @@ test("the web build imports the public contract and copies standalone assets jus
   assert.match(contents("server/Dockerfile"), /COPY \*\.js contract\.json/);
   assert.match(contents("server/Dockerfile"), /\/healthz/);
 });
+
+test("CI runs locked installs and exercises the local standalone app and real backend", () => {
+  const project = JSON.parse(contents("package.json"));
+  const workflow = parse(contents(".github/workflows/check.yml"));
+  const { steps, strategy } = workflow.jobs.check;
+  assert.equal(workflow.permissions.contents, "read");
+  assert.ok(strategy.matrix.node.includes(22));
+  assert.equal(String(steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@")).with["bun-version"]),
+    project.packageManager.split("@")[1]);
+  const commands = steps.flatMap((step) => step.run ? [step.run] : []);
+  assert.ok(commands.some((command) => command.startsWith("bun install --frozen-lockfile")));
+  assert.ok(commands.some((command) => command.startsWith("npm ci --prefix server")));
+  assert.deepEqual(commands.filter((command) => /^npm (run|test)/.test(command)),
+    ["npm run check", "npm test", "npm run build", "npm run test:browser"]);
+  assert.match(project.scripts.check, /npm run test:unit/);
+  assert.match(project.scripts["test:unit"], /server\/test\//);
+  assert.match(project.scripts.check, /npm run test:transfer/);
+});
