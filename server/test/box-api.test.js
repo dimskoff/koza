@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MPL-2.0
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const { startBox } = require("./box-fixture");
+
+test("CORS varies by Origin, and the same policy covers preflights and API responses", async (t) => {
+  const origin = "https://box.example.org";
+  const { call } = await startBox(t, { KOZA_CORS_ORIGINS: origin });
+  for (const method of ["OPTIONS", "GET"]) {
+    const reply = await call("stats", { method, headers: { origin } });
+    assert.equal(reply.status, method === "OPTIONS" ? 204 : 200);
+    assert.equal(reply.headers.get("access-control-allow-origin"), origin);
+    assert.match(reply.headers.get("access-control-allow-headers"), /idempotency-key/);
+    const ordinary = await call("stats", { method });
+    assert.match(ordinary.headers.get("vary"), /Origin/);
+    assert.equal(ordinary.headers.get("access-control-allow-origin"), null);
+  }
+});
+
+test("each TURN credential has an independent identity and signed expiry", async (t) => {
+  const secret = crypto.randomUUID();
+  const { call } = await startBox(t, { KOZA_TURN_SECRET: secret });
+  const replies = await Promise.all([call("turn"), call("turn")]);
+  const [a, b] = await Promise.all(replies.map(async (r) => (await r.json()).turn));
+  assert.notEqual(a.username, b.username);
+  assert.match(a.username, /^\d+:[a-f0-9]{24}$/);
+  assert.equal(crypto.createHmac("sha1", secret).update(a.username).digest("base64"), a.credential);
+});

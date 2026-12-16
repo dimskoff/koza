@@ -8,6 +8,10 @@
 export const API_URL = (process.env.KOZA_API_URL || "http://127.0.0.1:8787").replace(/\/+$/, "");
 
 const FORWARD_REQUEST_HEADERS = [
+  "origin",
+  "access-control-request-method",
+  "access-control-request-headers",
+  "idempotency-key",
   "content-type",
   "x-koza-token",
   "x-koza-key",
@@ -20,6 +24,13 @@ const FORWARD_REQUEST_HEADERS = [
 ];
 
 const FORWARD_RESPONSE_HEADERS = [
+  "access-control-allow-origin",
+  "access-control-allow-headers",
+  "access-control-allow-methods",
+  "access-control-max-age",
+  "vary",
+  "x-content-type-options",
+  "referrer-policy",
   "content-type",
   "content-length",
   "content-disposition",
@@ -36,7 +47,7 @@ export async function proxyToBackend(req: Request, path: string): Promise<Respon
     if (v) headers.set(name, v);
   }
 
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const hasBody = req.body !== null && req.method !== "GET" && req.method !== "HEAD";
   const init: RequestInit & { duplex?: "half" } = {
     method: req.method,
     headers,
@@ -47,7 +58,9 @@ export async function proxyToBackend(req: Request, path: string): Promise<Respon
     init.body = req.body;
     init.duplex = "half";
   }
-  if (!isStreamPath(path)) init.signal = AbortSignal.timeout(10_000);
+  init.signal = isStreamPath(path)
+    ? req.signal
+    : AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]);
 
   try {
     const upstream = await fetch(`${API_URL}${path}`, init);

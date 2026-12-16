@@ -444,10 +444,10 @@ function boxOriginOf() {
  * (curl & server-to-server callers don't need them). */
 function corsHeaders(req) {
   const origin = String(req.headers.origin || "").replace(/\/+$/, "");
-  if (!origin || !CORS_ORIGINS.has(origin)) return {};
+  if (!origin || !CORS_ORIGINS.has(origin)) return { vary: "Origin" };
   return {
     "access-control-allow-origin": origin,
-    "access-control-allow-headers": "content-type, x-koza-key, x-koza-token, x-koza-password",
+    "access-control-allow-headers": "content-type, x-koza-key, x-koza-token, x-koza-password, idempotency-key",
     "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
     vary: "Origin",
   };
@@ -984,7 +984,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "OPTIONS") {
     const cors = corsHeaders(req);
-    res.writeHead(204, cors["access-control-allow-origin"] ? { ...cors, "access-control-max-age": "86400" } : {});
+    res.writeHead(204, cors["access-control-allow-origin"] ? { ...cors, "access-control-max-age": "86400" } : cors);
     return res.end();
   }
 
@@ -1349,7 +1349,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, req, 200, { turn: null, note: "no turn on this server — stun only" });
       }
       const expiry = Math.floor(Date.now() / 1000) + TURN_TTL_S;
-      const username = `${expiry}:koza`;
+      const username = `${expiry}:${crypto.randomBytes(12).toString("hex")}`;
       const credential = crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64");
       return sendJson(res, req, 200, {
         turn: { urls: TURN_URLS, username, credential, ttl: TURN_TTL_S },
@@ -1741,9 +1741,9 @@ server.on("upgrade", (req, socket, head) => {
 
 /* ── boot ───────────────────────────────────────────────────────────── */
 loadDb();
-server.listen(PORT, () => {
+server.listen(PORT, env("KOZA_BIND_HOST") || undefined, () => {
   wsServerListening = true;
-  console.log(`[koza v${VERSION}] listening on :${PORT}  ·  data: ${DATA_FILE}`);
+  console.log(`[koza v${VERSION}] listening on :${server.address().port}  ·  data: ${DATA_FILE}`);
   console.log(`[koza] public: ${FIXED_BASE}  ·  box: ${BOX_BASE}  ·  trust-proxy hops: ${TRUST_PROXY}`);
   if (!ADMIN_KEY) console.warn("[koza] KOZA_ADMIN_KEY empty — admin endpoints are disabled");
 });
