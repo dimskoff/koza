@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { getSite } from "@/lib/site";
 import { iceDirectory, inspectRoute } from "./transport-ice";
+import { DcFraming, messageLimit } from "./transport-framing";
 import type { DiagnosticPhase, RtcRoute } from "./transport-policy";
 import type { Frame } from "./transport-socket";
 
@@ -12,6 +13,7 @@ interface RtcEvents {
   diagnose(phase: DiagnosticPhase): void;
 }
 
+const LEGACY_WAIT_MS = 850;
 const LOW_WATERMARK = 512 * 1024;
 const RESTART_DELAY_MS = 2_000;
 const RELAY_CANDIDATE = /\btyp\s+relay\b/i;
@@ -22,6 +24,8 @@ export class RtcChannel {
   private pc?: RTCPeerConnection;
   private dc?: RTCDataChannel;
   private route?: RtcRoute;
+  private framing?: DcFraming;
+  private framingTimer?: ReturnType<typeof setTimeout>;
   private started = false;
   private disposed = false;
   private failed = false;
@@ -46,16 +50,17 @@ export class RtcChannel {
   get active(): boolean { return !!this.route && this.dc?.readyState === "open"; }
   get bufferedAmount(): number { return this.dc?.bufferedAmount ?? 0; }
 
-  fits(frameBytes: number): boolean {
-    const maximum = this.pc?.sctp?.maxMessageSize;
-    // In SCTP, zero means unlimited. Use the conservative v2 frame if absent.
-    return !maximum || frameBytes <= maximum;
+  get negotiating(): boolean { return !!this.framing?.waiting; }
+
+  wireBytes(frameBytes: number): number {
+    return this.framing?.wireBytes(frameBytes, messageLimit(this.pc?.sctp?.maxMessageSize)) ?? 0;
   }
 
   send(data: Uint8Array<ArrayBuffer>): RtcRoute | undefined {
-    if (!this.dc || !this.active || !this.route || !this.fits(data.byteLength)) return;
+    const dc = this.dc;
+    if (!dc || !this.active || !this.route || !this.framing || !this.wireBytes(data.byteLength)) return;
     try {
-      this.dc.send(data);
+      this.framing.write(data, (packet) => dc.send(packet));
       return this.route;
     } catch {
       this.disable("rtc-send");
@@ -65,7 +70,9 @@ export class RtcChannel {
   sendControl(frame: Frame): boolean {
     if (!this.dc || !this.active) return false;
     try {
-      this.dc.send(JSON.stringify(frame));
+      const json = JSON.stringify(frame);
+      if (new TextEncoder().encode(json).byteLength > messageLimit(this.pc?.sctp?.maxMessageSize)) return false;
+      this.dc.send(json);
       return true;
     } catch {
       this.events.diagnose("signal-send");
@@ -197,25 +204,59 @@ export class RtcChannel {
     dc.onbufferedamountlow = () => { if (this.current(pc)) this.events.changed(); };
     dc.onopen = () => {
       if (!this.current(pc)) return;
+      if (!this.framing) {
+        this.framing = new DcFraming(this.role, messageLimit(pc.sctp?.maxMessageSize));
+        const offer = this.framing.offer;
+        if (offer) {
+          try { dc.send(JSON.stringify(offer)); }
+          catch { this.disable("rtc-send"); return; }
+        }
+        if (this.framing.waiting) {
+          this.framingTimer = setTimeout(() => {
+            if (!this.current(pc)) return;
+            this.framing?.useLegacy();
+            this.events.changed();
+          }, LEGACY_WAIT_MS);
+        }
+      }
       const ice = pc.sctp?.transport?.iceTransport;
       if (ice) ice.onselectedcandidatepairchange = () => this.checkConnection(pc);
       this.checkConnection(pc);
     };
     dc.onclose = dc.onerror = () => { if (this.current(pc)) this.disable("rtc-send"); };
     dc.onmessage = ({ data }) => {
-      // A receiver can see the first packet while getStats is still pending.
-      // Keep frame ordering by waiting for the same classification promise.
-      const deliver = () => {
-        if (!this.current(pc)) return;
-        if (typeof data === "string") {
-          let frame: Frame;
-          try { frame = JSON.parse(data); }
-          catch { this.events.diagnose("signal-frame"); return; }
-          if (frame?.type === "xfer") this.events.control(frame);
-        } else if (data instanceof ArrayBuffer && (this.route || !this.denyRelay)) {
-          this.events.binary?.(data, this.route ?? "unknown");
+      if (!this.current(pc) || !this.framing) return;
+      // Process the framing handshake and fragments synchronously, in DC
+      // order. Route classification may be pending while the first block arrives.
+      let deliver: () => void;
+      if (typeof data === "string") {
+        let frame: Frame;
+        try { frame = JSON.parse(data); }
+        catch { this.events.diagnose("signal-frame"); return; }
+        if (frame?.type === "dc-framing") {
+          const selection = this.framing.negotiate(frame);
+          if (selection) {
+            clearTimeout(this.framingTimer);
+            try { dc.send(JSON.stringify(selection)); }
+            catch { this.disable("rtc-send"); return; }
+            this.events.changed();
+          }
+          return;
         }
-      };
+        if (frame?.type !== "xfer") return;
+        deliver = () => { if (this.current(pc)) this.events.control(frame); };
+      } else {
+        if (!(data instanceof ArrayBuffer)) return;
+        let block: ArrayBuffer | undefined;
+        try { block = this.framing.read(data); }
+        catch { this.disable("rtc-limit"); return; }
+        if (!block) return;
+        deliver = () => {
+          if (this.current(pc) && (this.route || !this.denyRelay)) {
+            this.events.binary?.(block, this.route ?? "unknown");
+          }
+        };
+      }
       if (this.checking) void this.checking.then(deliver);
       else deliver();
     };
@@ -262,6 +303,8 @@ export class RtcChannel {
   }
 
   private closePc(): void {
+    clearTimeout(this.framingTimer);
+    this.framing = undefined;
     clearTimeout(this.restartTimer);
     clearTimeout(this.refreshTimer);
     const pc = this.pc;

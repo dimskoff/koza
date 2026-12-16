@@ -10,6 +10,7 @@ import { classifyPair, IceDirectory, inspectRoute } from "../src/components/box/
 import { FlowGate, GapDelay, TrafficMeter } from "../src/components/box/transport-policy.ts";
 import { PairLink } from "../src/components/box/transport-pair.ts";
 import { RtcChannel } from "../src/components/box/transport-rtc.ts";
+import { DcFraming, messageLimit } from "../src/components/box/transport-framing.ts";
 import { SocketLine } from "../src/components/box/transport-socket.ts";
 
 const noop = () => {};
@@ -137,10 +138,11 @@ class MockPeer {
     transport: { iceTransport: { getSelectedCandidatePair: () => ({ local: this.local, remote: this.remote }) } },
   };
   constructor() { MockPeer.active.push(this); }
-  open() {
+  open(peerLimit = 65_536) {
     this.connectionState = "connected";
     this.channel.readyState = "open";
     this.channel.onopen();
+    if (peerLimit) this.channel.onmessage({ data: JSON.stringify({ type: "dc-framing", v: 1, limit: peerLimit }) });
   }
   createDataChannel() { return this.channel; }
   async createOffer() { this.offers++; return { type: "offer", sdp: "test" }; }
@@ -164,6 +166,110 @@ async function fixture(fn, rtc = true) {
     Object.assign(globalThis, originals);
   }
 }
+
+test("SCTP limits keep the full 12-byte logical header, short tails and retries byte-exact", () => {
+  for (const raw of [0, Infinity, undefined, 256 * 1024]) assert.equal(messageLimit(raw), 65_536);
+  for (const [local, remote] of [[65_536, 65_536], [65_536, 16_384], [8192, 32_768], [128, 128]]) {
+    const tx = new DcFraming("sender", local);
+    const rx = new DcFraming("receiver", remote);
+    const cap = Math.min(local, remote);
+    assert.equal(tx.wireBytes(65_536, local), 0);
+    const answer = tx.negotiate(rx.offer);
+    assert.equal(answer.size, cap);
+    rx.negotiate(answer);
+    assert.equal(tx.waiting, false);
+    assert.equal(tx.wireBytes(65_537, local), 0);
+    assert.equal(tx.negotiate({ ...rx.offer, limit: 50_000 }), undefined);
+    for (const length of [65_536, 65_536, 13, cap, 17_423]) {
+      const block = new Uint8Array(length);
+      block.set(randomBytes(length));
+      new DataView(block.buffer).setUint32(0, 0x4b4f5a41, true);
+      const packets = [];
+      tx.write(block, (bytes) => packets.push(bytes));
+      assert.ok(packets.every((packet) => packet.byteLength <= cap));
+      assert.equal(packets.length > 1, length > cap);
+      assert.equal(packets.reduce((n, packet) => n + packet.length, 0), tx.wireBytes(length, local));
+      const reconstructed = packets.map((p) => rx.read(p.buffer));
+      assert.ok(reconstructed.slice(0, -1).every((part) => part === undefined));
+      assert.deepEqual(new Uint8Array(reconstructed.at(-1)), block);
+    }
+  }
+});
+
+test("incomplete DC envelope cannot contaminate the native WS retry or the next DC block", () => {
+  const tx = new DcFraming("sender", 4096);
+  const rx = new DcFraming("receiver", 65_536);
+  rx.negotiate(tx.negotiate(rx.offer));
+  const data = new Uint8Array(65_536);
+  const parts = [];
+  tx.write(data, (packet) => parts.push(packet));
+  assert.equal(rx.read(parts[0].buffer), undefined);
+  assert.throws(() => rx.read(parts[2].buffer), /fragment/);
+  assert.throws(() => rx.read(data.buffer), /native/);
+  const legacy = new DcFraming("receiver", 65_536);
+  assert.throws(() => legacy.read(parts[0].buffer), /fragment/);
+  assert.equal(legacy.read(data.buffer), data.buffer);
+  // A fresh peer accepts an intact logical retry; not a new fragment offset.
+  assert.equal(new DcFraming("receiver", 65_536).read(data.buffer), data.buffer);
+});
+
+test("bounded negotiation supports legacy native DC and refuses a too-small unnegotiated path", () => fixture(async () => {
+  const event = { signal: noop, control: noop, changed: noop, diagnose: noop };
+  const full = new RtcChannel("sender", true, event);
+  const small = new RtcChannel("sender", true, event);
+  try {
+    await full.start();
+    await small.start();
+    const [normal, limited] = MockPeer.active;
+    limited.sctp.maxMessageSize = 4096;
+    normal.open(0);
+    limited.open(0);
+    await delay(0);
+    assert.equal(full.negotiating, true);
+    assert.equal(full.send(new Uint8Array(65_536)), undefined);
+    await delay(900);
+    assert.equal(full.negotiating, false);
+    assert.equal(full.send(new Uint8Array(65_536)), "direct");
+    assert.equal(small.send(new Uint8Array(65_536)), undefined);
+    assert.equal(limited.channel.sent.length, 0);
+  } finally { full.dispose(); small.dispose(); }
+}));
+
+test("both caps and all envelope bytes count toward backpressure before a mixed-route retry", () => fixture(async (sockets) => {
+  const meter = new TrafficMeter({ onDiagnostic: noop }, noop);
+  const link = new PairLink("sender", false, meter, {
+    joined: noop, disconnected: assert.fail, error: assert.fail, control: noop, resume: noop,
+  });
+  try {
+    link.connect("ABCDEF", { token: "fixture", peer: "fixture-peer" });
+    const main = sockets[0];
+    main.open();
+    main.receive({ type: "joined", peers: 2 });
+    const lane = sockets[1];
+    lane.open();
+    lane.receive({ type: "lane-joined" });
+    main.receive({ type: "lane-ready", lanes: 1 });
+    await delay(0);
+    const pc = MockPeer.active[0];
+    pc.sctp.maxMessageSize = 32_768;
+    pc.open(16_384);
+    await delay(0);
+    const input = new Uint8Array(65_536);
+    new DataView(input.buffer).setUint32(0, 0x4b4f5a41, true);
+    pc.channel.bufferedAmount = 2 * 1024 * 1024 - input.length;
+    assert.equal(link.trySend(input, CHUNK_SIZE), false, "reserve the extra wire headers too");
+    pc.channel.bufferedAmount = 0;
+    assert.equal(link.trySend(input, CHUNK_SIZE), true);
+    const [selection, ...fragments] = pc.channel.sent;
+    assert.equal(JSON.parse(selection).size, 16_384);
+    assert.equal(fragments.length, 5);
+    assert.ok(fragments.every((part) => part.length <= 16_384));
+    pc.channel.onerror();
+    assert.equal(link.trySend(input, CHUNK_SIZE), true);
+    assert.deepEqual(lane.sent.at(-1), input, "fallback retransmits the original v2 block");
+    assert.deepEqual(meter.totals, { direct: CHUNK_SIZE, ws: CHUNK_SIZE, turn: 0, unknown: 0 });
+  } finally { link.dispose(); }
+}));
 
 test("a data lane is not usable before lane-joined, error + close clean up once", () => fixture(async (sockets) => {
   let closes = 0;

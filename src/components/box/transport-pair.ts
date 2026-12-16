@@ -173,7 +173,10 @@ export class PairLink {
     const buffered = this.rtc.bufferedAmount + (this.lane?.bufferedAmount ?? 0);
     if (buffered + frame.byteLength > QUEUE_LIMIT) return false;
     if (this.rtc.active) {
-      if (this.rtc.fits(frame.byteLength)) {
+      if (this.rtc.negotiating) return false;
+      const wireBytes = this.rtc.wireBytes(frame.byteLength);
+      if (wireBytes) {
+        if (buffered + wireBytes > QUEUE_LIMIT) return false;
         const route = this.rtc.send(frame);
         if (!route) return false;
         this.meter.record(route, payloadBytes);
