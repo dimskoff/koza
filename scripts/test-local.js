@@ -171,6 +171,7 @@ async function main() {
           KOZA_ADMIN_KEY: admin, NODE_EXTRA_CA_CERTS: caFile, KOZA_TEST_FRONTEND: "1",
         });
       }
+      await run("scripts/e2e-shell.js", browserEnv);
       await run("scripts/e2e-links.js", browserEnv);
       await run("scripts/e2e-rules.js", browserEnv);
       await run("scripts/e2e-link-state.js", browserEnv);
