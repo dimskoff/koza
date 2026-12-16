@@ -13,6 +13,7 @@ const { randomUUID } = require("node:crypto");
 if (process.env.KOZA_TEST_CONTROL === "1" && process.send) {
   const sqlite = require("node:sqlite");
   let active;
+  let histogram;
   sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
     constructor(file) {
       super(file);
@@ -24,6 +25,16 @@ if (process.env.KOZA_TEST_CONTROL === "1" && process.send) {
     if (action === "read-only") {
       active.exec("PRAGMA query_only=ON");
       process.send("read-only");
+    }
+    if (action === "measure-start") {
+      histogram ??= require("node:perf_hooks").monitorEventLoopDelay({ resolution: 1 });
+      histogram.enable();
+      histogram.reset();
+      process.send("measuring");
+    }
+    if (action === "measure-stop" && histogram) {
+      histogram.disable();
+      process.send({ p95: histogram.percentile(95) / 1e6, max: histogram.max / 1e6 });
     }
   });
   process.channel.unref();
@@ -62,6 +73,11 @@ function apiFixture(t) {
     let logs = "";
     child.stderr.on("data", (chunk) => { logs += chunk; });
     const exited = once(child, "exit");
+    async function control(action) {
+      const reply = once(child, "message", { signal: AbortSignal.timeout(5000) });
+      child.send(action);
+      return (await reply)[0];
+    }
     const api = {
       async stop(abrupt = false) {
         if (child.exitCode === null && child.signalCode === null) {
@@ -74,11 +90,9 @@ function apiFixture(t) {
         children.delete(api);
         return code;
       },
-      async makeReadOnly() {
-        const reply = once(child, "message", { signal: AbortSignal.timeout(5000) });
-        child.send("read-only");
-        await reply;
-      },
+      makeReadOnly: () => control("read-only"),
+      startTiming: () => control("measure-start"),
+      stopTiming: () => control("measure-stop"),
     };
     children.add(api);
     const port = await new Promise((resolve, reject) => {
