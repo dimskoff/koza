@@ -7,6 +7,7 @@ const { test } = require("node:test");
 const { on, once } = require("node:events");
 const { randomUUID, createHash } = require("node:crypto");
 const { WebSocket } = require("ws");
+const { apiFixture } = require("./api-helper.cjs");
 const { startBox } = require("./box-fixture");
 const { createSignaling, chooseLane } = require("../signaling");
 const { CHUNK } = require("../signal-protocol");
@@ -121,16 +122,22 @@ test("a direct-only room reports its policy and never admits relay lanes", async
   await receiver.closed;
 });
 
-test("an idle handshake has a deadline, while a health probe returns its time and closes", async (t) => {
+async function localSignal(t, overrides = {}) {
   const signaling = createSignaling({
     storageReady: () => true, allowRate: () => true, joinMs: 200,
     parseRequestUrl: (raw) => new URL(raw, "http://localhost"),
+    ...overrides,
   });
   const server = http.createServer().on("upgrade", signaling.upgrade);
   server.listen(0, "127.0.0.1");
   t.after(() => { signaling.stop(); server.close(); });
   await once(server, "listening");
   const url = "ws://127.0.0.1:" + server.address().port + "/signal";
+  return { url, signaling };
+}
+
+test("an idle handshake has a deadline, while a health probe returns its time and closes", async (t) => {
+  const { url, signaling } = await localSignal(t);
   const probe = await open(t, url, { type: "ping", ts: 12 });
   assert.equal((await probe.next("pong")).ts, 12);
   assert.equal((await probe.closed)[0], 1000);
@@ -138,6 +145,52 @@ test("an idle handshake has a deadline, while a health probe returns its time an
   assert.equal((await idle.next("error")).reason, "join-timeout");
   assert.equal((await idle.closed)[0], 1008);
   assert.equal(signaling.clients(), 0);
+});
+
+test("a room expiring during password verification cannot admit the pending join", async (t) => {
+  let room = { code: "BOX123", password: {}, files: [{ name: "notes", size: 2 }] };
+  const { url, signaling } = await localSignal(t, {
+    rooms: { getLiveRoom: () => room },
+    async verifyPass() {
+      room = null;
+      return true;
+    },
+  });
+  const receiver = await open(t, url, { type: "join", role: "receiver", code: room.code, password: "example" });
+  assert.equal((await receiver.next("error")).reason, "no-room");
+  assert.equal((await receiver.closed)[0], 1008);
+  assert.deepEqual(signaling.describe("BOX123"), { receivers: 0, senderOnline: false });
+});
+
+test("relay totals survive restart, while live lines and per-boot metrics reset", async (t) => {
+  const fixture = apiFixture(t);
+  const api = await fixture.start();
+  const files = [{ name: "notes", size: 2 }];
+  const { room: { code }, sender_token: token } = (await api.post("/box/rooms", { files })).body;
+  const url = api.url.replace(/^http:/, "ws:") + "/signal";
+  const rx = await open(t, url, { type: "join", role: "receiver", code });
+  const { peer } = await rx.next("joined");
+  const tx = await open(t, url, { type: "join", role: "sender", code, peer, token });
+  await tx.next("joined");
+  await tx.next("peer-ready");
+  await rx.next("peer-joined");
+  tx.send({ type: "ctrl", frame: { kind: "start", i: 0, ...files[0] } });
+  await rx.next("ctrl");
+  tx.send(Buffer.from("ok"));
+  assert.equal((await rx.next("binary")).toString(), "ok");
+  rx.close();
+  await tx.next("peer-left");
+  await Promise.all([rx.closed, tx.closed]);
+  const view = (server) => server.request("/api/v1/box/rooms/" + code).then((r) => r.body.room);
+  assert.equal((await view(api)).bytes_relayed, 2);
+  assert.equal(await api.stop(), 0);
+  const restarted = await fixture.start();
+  const { active_lines, transfer_stats } = (await restarted.request("/api/v1/stats")).body;
+  assert.equal(active_lines, 0);
+  assert.equal(transfer_stats.total_bytes_relayed, 2);
+  assert.equal(transfer_stats.total_frames_relayed, 1);
+  assert.equal(transfer_stats.since_start.ws_payload_bytes, 0);
+  assert.equal((await view(restarted)).bytes_relayed, 0);
 });
 
 test("lane selection rotates equal queues and avoids a slower lane", () => {
