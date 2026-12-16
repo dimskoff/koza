@@ -25,9 +25,14 @@ export function GithubLink({ label = "github" }: { label?: string }) {
   const [stars, setStars] = useState<number | null>(null);
 
   useEffect(() => {
+    const site = getSite();
+    const api = site.externalAssets && githubApiUrl(site.repoUrl);
+    if (!api) return;
+    const cacheKey = `koza_gh_stars:${api}`;
+    const controller = new AbortController();
     let cached: number | null = null;
     try {
-      const raw = sessionStorage.getItem("koza_gh_stars");
+      const raw = sessionStorage.getItem(cacheKey);
       cached = raw ? Number(raw) : null;
     } catch {
       /* private mode */
@@ -37,25 +42,28 @@ export function GithubLink({ label = "github" }: { label?: string }) {
         setStars(cached);
         return;
       }
-      const api = githubApiUrl(getSite().repoUrl);
-      if (!api) return;
       fetch(api, {
-        signal: AbortSignal.timeout(4000),
+        referrerPolicy: "no-referrer",
+        credentials: "omit",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { stargazers_count?: number } | null) => {
-          if (typeof d?.stargazers_count === "number") {
+          if (!controller.signal.aborted && typeof d?.stargazers_count === "number") {
             setStars(d.stargazers_count);
             try {
-              sessionStorage.setItem("koza_gh_stars", String(d.stargazers_count));
+              sessionStorage.setItem(cacheKey, String(d.stargazers_count));
             } catch {
-              /* whatever */
+              /* A blocked cache does not affect the visible count. */
             }
           }
         })
         .catch(() => {});
     }, 0);
-    return () => window.clearTimeout(t);
+    return () => {
+      controller.abort();
+      window.clearTimeout(t);
+    };
   }, []);
 
   return (

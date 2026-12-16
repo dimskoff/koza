@@ -42,6 +42,7 @@ export function Shortener() {
   const [slug, setSlug] = useState("");
   const [passwordOn, setPasswordOn] = useState(false);
   const [password, setPassword] = useState("");
+  const [rememberProtected, setRememberProtected] = useState(false);
   const [rules, setRules] = useState<RuleDraft[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const closeRules = useCallback(() => setRulesOpen(false), []);
@@ -97,6 +98,7 @@ export function Shortener() {
         url: string | null;
         password?: boolean;
         clicks?: number;
+        rules?: number;
         created_at?: string;
       };
       error?: string;
@@ -131,6 +133,11 @@ export function Shortener() {
         setPhase("idle");
         return;
       }
+      if (rules.length && data.link.rules !== rules.length) {
+        toast.error("The server did not confirm these rules. The link was not copied or saved.");
+        setPhase("idle");
+        return;
+      }
       if (passwordOn && data.link.password !== true) {
         setAdvancedOpen(true);
         setPasswordError("The server did not confirm protection. This link may be public. It was not copied or saved.");
@@ -148,15 +155,18 @@ export function Shortener() {
     }
 
     attempt.current = null;
+    const createdAt = Date.parse(data.link.created_at ?? "") || Date.now();
     const link: KozaLink = {
-      id: data.link.slug,
+      id: `${data.link.slug}:${createdAt}`,
       slug: data.link.slug,
       url: data.link.url || normalized,
       locked: data.link.password === true,
+      rules: Boolean(data.link.rules),
       clicks: data.link.clicks ?? 0,
-      createdAt: Date.parse(data.link.created_at ?? "") || Date.now(),
+      createdAt,
     };
-    saveLink(link);
+    saveLink(link, rememberProtected);
+    setRememberProtected(false);
     setPassword("");
     setPasswordOn(false);
     setPasswordError("");
@@ -179,10 +189,11 @@ export function Shortener() {
         description: shortUrlOf(link.slug),
       });
     }
-  }, [phase, destination, slugTrimmed, baseError, hasRulePassword, passwordOn, password, rules]);
+  }, [phase, destination, slugTrimmed, baseError, hasRulePassword, passwordOn, password, rules, rememberProtected]);
 
   const reset = () => {
     setResult(null);
+    setRememberProtected(false);
     setShowPassword(false);
     setPasswordError("");
     setConflict("");
@@ -575,6 +586,7 @@ export function Shortener() {
                         onClick={() => {
                           setShowPassword(false);
                           setPasswordError("");
+                          setRememberProtected(false);
                           setPasswordOn(false);
                           setPassword("");
                         }}
@@ -599,6 +611,17 @@ export function Shortener() {
                   )}
                   {passwordError && <p role="alert" id="kz-password-error" className="mt-1.5 text-xs text-[var(--kz-coral)]">{passwordError}</p>}
                 </div>
+                {(passwordOn || rules.length > 0) && (
+                  <label className="flex items-start gap-2 text-xs text-[var(--kz-ash)] sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 shrink-0"
+                      checked={rememberProtected}
+                      onChange={(event) => setRememberProtected(event.target.checked)}
+                    />
+                    Remember this protected destination in this browser’s link history
+                  </label>
+                )}
               </div>
             </motion.div>
           )}
