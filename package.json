@@ -22,6 +22,7 @@
     "test:transfer": "bun test ./scripts/test-transfer-integrity.mjs ./scripts/transport.test.mjs",
     "test": "node scripts/test-local.js",
     "test:browser": "node scripts/test-local.js --browser",
+    "test:tls": "node scripts/test-local.js --browser --tls",
     "test:signal": "node scripts/test-local.js --signal",
     "test:comprehensive": "node scripts/test-local.js --comprehensive"
   },

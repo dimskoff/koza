@@ -16,7 +16,8 @@ async function main() {
   const errors = [];
   const browser = await launchBrowser();
   try {
-    const context = await browser.newContext({ viewport: { width: 320, height: 680 }, reducedMotion: "reduce" });
+    const context = await browser.newContext({ viewport: { width: 320, height: 680 }, reducedMotion: "reduce",
+      ignoreHTTPSErrors: process.env.E2E_TLS_LOCAL === "1" });
     await context.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if (!["http:", "https:"].includes(url.protocol) || [site, api, box].includes(url.origin)) return route.continue();

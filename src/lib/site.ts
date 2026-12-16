@@ -84,7 +84,7 @@ export function signalUrl(): string {
   if (site.signalUrl) return site.signalUrl;
   const url = new URL("/signal", site.boxUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  if (localHost(url.hostname)) url.port = String(site.apiPort);
+  if (url.protocol === "ws:" && localHost(url.hostname)) url.port = String(site.apiPort);
   return url.href;
 }
 

@@ -38,7 +38,8 @@ async function main() {
   const browser = await launchBrowser();
   try {
     async function createPage(role) {
-      const context = await browser.newContext({ acceptDownloads: true, reducedMotion: "reduce" });
+      const context = await browser.newContext({ acceptDownloads: true, reducedMotion: "reduce",
+        ignoreHTTPSErrors: process.env.E2E_TLS_LOCAL === "1" });
       await context.route("**/*", (route) => {
         const url = new URL(route.request().url());
         if (!["http:", "https:"].includes(url.protocol) || [api, base, site].includes(url.origin)) return route.continue();
@@ -53,6 +54,9 @@ async function main() {
       page.on("pageerror", (e) => errors.push(role + ": " + e.message));
       page.on("dialog", (dialog) => dialog.accept());
       page.on("websocket", (socket) => {
+        if (process.env.E2E_TLS_LOCAL === "1" && socket.url() !== base.replace(/^https:/, "wss:") + "/signal") {
+          errors.push(role + ": expected signaling over the Caddy TLS endpoint");
+        }
         socket.on(role === "sender" ? "framesent" : "framereceived", ({ payload: frame }) => {
           if (!Buffer.isBuffer(frame)) return;
           if (frame.length < 12 || frame.readUInt32LE(0) !== 0x4b4f5a41) {
