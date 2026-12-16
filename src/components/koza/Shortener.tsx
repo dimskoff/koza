@@ -5,7 +5,7 @@ import { RulesModal } from "./RuleEditor";
 import { toApiRules, type RuleDraft } from "./rules";
 import { getSite } from "@/lib/site";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -270,6 +270,7 @@ export function Shortener() {
     toast.success("Link copied");
   };
 
+  const reduceMotion = useReducedMotion();
   const working = phase === "working";
   const isDone = phase === "done" && result !== null;
 
@@ -331,7 +332,7 @@ export function Shortener() {
                   transition={{ type: "spring", stiffness: 520, damping: 24 }}
                   className="kz-cta relative flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 overflow-hidden rounded-[9px] px-4 text-[13px] disabled:cursor-not-allowed disabled:opacity-80"
                 >
-                  {working && (
+                  {working && !reduceMotion && (
                     <span className="pointer-events-none absolute inset-0" aria-hidden="true">
                       <motion.span
                         className="absolute inset-y-0 w-1/2"
