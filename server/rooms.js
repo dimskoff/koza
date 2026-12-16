@@ -2,6 +2,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { CHUNK } = require("./signal-protocol");
 
 const ROOM_CODE = /^[A-Z0-9]{4,12}$/;
 const RETRY_KEY = /^[A-Za-z0-9_-]{16,128}$/;
@@ -17,7 +18,9 @@ function fingerprint(code, files, createdAt) {
   return hex.match(/.{4}/g).join("·");
 }
 
-function validateOffer(body, { maxFilesPerRoom, minPasswordLength }, HttpError) {
+function validateOffer(body, {
+  maxFilesPerRoom, minPasswordLength, maxFileNameLength = 255, maxRoomPasswordLength = 1024,
+}, HttpError) {
   const invalid = (message) => { throw new HttpError(400, message); };
   if ("passwordHash" in body) invalid("send password instead of passwordHash");
   if ("reserve" in body && typeof body.reserve !== "boolean") invalid("reserve must be boolean");
@@ -28,8 +31,8 @@ function validateOffer(body, { maxFilesPerRoom, minPasswordLength }, HttpError) 
   if ("password" in body) {
     if (typeof body.password !== "string") invalid("password must be a string");
     password = body.password.trim();
-    if (password.length < minPasswordLength || password.length > 1024) {
-      invalid("password must contain " + minPasswordLength + " to 1024 characters");
+    if (password.length < minPasswordLength || password.length > maxRoomPasswordLength) {
+      invalid("password must contain " + minPasswordLength + " to " + maxRoomPasswordLength + " characters");
     }
   }
   const input = body.reserve && body.files === undefined ? [] : body.files;
@@ -42,11 +45,12 @@ function validateOffer(body, { maxFilesPerRoom, minPasswordLength }, HttpError) 
     const field = "files[" + index + "]";
     if (!item || Array.isArray(item) || typeof item !== "object") invalid(field + " must be an object");
     const { name, size } = item;
-    if (typeof name !== "string" || !name.trim() || name.length > 255 || !name.isWellFormed() ||
+    if (typeof name !== "string" || !name.trim() || name.length > maxFileNameLength || !name.isWellFormed() ||
         /[\\/\p{Cc}]/u.test(name) || name === "." || name === "..") {
-      invalid(field + ".name must be a valid filename of 1–255 characters");
+      invalid(field + ".name must be a valid filename of 1–" + maxFileNameLength + " characters");
     }
-    if (!Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(total + size)) {
+    if (!Number.isSafeInteger(size) || size < 0 || Math.ceil(size / CHUNK) > 2 ** 32 ||
+        !Number.isSafeInteger(total + size)) {
       invalid(field + ".size must be a non-negative safe integer within the room size limit");
     }
     total += size;
@@ -173,6 +177,7 @@ function createRooms({
       receiver_online: state.receivers > 0,
       receivers: state.receivers,
       bytes_relayed: state.bytesRelayed,
+      server_time: new Date(now()).toISOString(),
       created_at: new Date(room.createdAt).toISOString(),
       expires_at: new Date(expiry(room)).toISOString(),
     };
@@ -230,7 +235,8 @@ function createRooms({
   }
 
   async function unlock(room, password) {
-    if (typeof password !== "string" || !password.trim() || !room.password ||
+    if (typeof password !== "string" || !password.trim() ||
+        password.trim().length > (config.maxRoomPasswordLength ?? 1024) || !room.password ||
         !(await verifyPass(room.password, password.trim()))) {
       throw new HttpError(403, "wrong password");
     }

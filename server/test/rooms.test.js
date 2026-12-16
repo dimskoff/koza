@@ -19,6 +19,9 @@ test("the approved manifest is exact, with a separate non-downloadable reservati
   const valid = validateOffer({ files }, config, HttpError);
   assert.deepEqual(valid.files, files);
   assert.deepEqual(validateOffer({ reserve: true }, config, HttpError).files, []);
+  assert.throws(() => validateOffer({ files }, { ...config, maxFileNameLength: 3 }, HttpError), /filename/);
+  assert.throws(() => validateOffer({ files, password: "example" },
+    { ...config, maxRoomPasswordLength: 6 }, HttpError), /password/);
   for (const body of [{}, { files: [] }, { files, reserve: true }, { files, password: "  " }]) {
     assert.throws(() => validateOffer(body, config, HttpError), HttpError);
   }
@@ -72,6 +75,8 @@ test("the API coalesces retries and discloses a private offer only after unlock"
   const path = url + "/" + a.room.code;
   const { room } = await (await call(path)).json();
   assert.equal(room.password, true);
+  assert.ok(Date.parse(room.created_at) <= Date.parse(room.server_time));
+  assert.ok(Date.parse(room.server_time) < Date.parse(room.expires_at));
   assert.equal(room.file_count, files.length);
   assert.equal(room.total_size, 12);
   assert.equal(room.fingerprint, null);
