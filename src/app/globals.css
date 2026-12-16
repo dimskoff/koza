@@ -56,8 +56,8 @@
   --kz-hairline: rgba(255, 255, 255, 0.08);
   --kz-hairline-strong: rgba(255, 255, 255, 0.14);
   --kz-mist: #e6e6e6;
-  --kz-ash: #9c9c9d;
-  --kz-smoke: #6a6b6c;
+  --kz-ash: #b6b7ba;
+  --kz-smoke: #9b9da1;
   --kz-coral: #ff6363;
   --kz-ember: rgba(69, 35, 36, 0.55);
   --kz-sky: #63a1ff;
@@ -144,25 +144,8 @@
   }
 }
 
-/* ══════════════════════════════════════════════════════════════
-   SITE 1 · koza.click — "midnight command center" (Raycast-like)
-   Void black canvas, rationed coral, hairline borders,
-   keyboard-key shadows, inset inputs, glass surfaces.
-   ══════════════════════════════════════════════════════════════ */
+/* Shared product surface; design tokens inherit from :root, including dialogs. */
 .kz-root {
-  --kz-bg: #050506;
-  --kz-elev: #0b0c0e;
-  --kz-obsidian: #111214;
-  --kz-graphite: #1b1c1e;
-  --kz-hairline: rgba(255, 255, 255, 0.08);
-  --kz-hairline-strong: rgba(255, 255, 255, 0.14);
-  --kz-mist: #e6e6e6;
-  --kz-ash: #9c9c9d;
-  --kz-smoke: #6a6b6c;
-  --kz-coral: #ff6363;
-  --kz-ember: rgba(69, 35, 36, 0.55);
-  --kz-sky: #63a1ff;
-
   background: var(--kz-bg);
   color: var(--kz-mist);
   font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
@@ -270,19 +253,9 @@
   color: var(--kz-mist);
 }
 
-.kz-chip {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--kz-hairline);
-  border-radius: 999px;
-}
-
 .kz-hairline-t {
   border-top: 1px solid var(--kz-hairline);
 }
-.kz-hairline-b {
-  border-bottom: 1px solid var(--kz-hairline);
-}
-
 /* Thin custom scrollbar */
 .kz-scroll::-webkit-scrollbar {
   width: 6px;
@@ -301,49 +274,11 @@
 
 /* ── Motion helpers (box transfer visuals) ───────────────────── */
 
-/* marching dashes along the byte pipeline */
-@keyframes kz-flow {
-  to {
-    background-position-x: -28px;
-  }
-}
-.kz-flow-line {
-  background-image: repeating-linear-gradient(
-    90deg,
-    rgba(255, 99, 99, 0.85) 0 5px,
-    transparent 5px 14px
-  );
-  background-size: 28px 100%;
-  animation: kz-flow 0.45s linear infinite;
-}
-
-/* light sweep across a filling progress bar */
-@keyframes kz-shimmer {
-  0% {
-    transform: translateX(-110%);
-  }
-  100% {
-    transform: translateX(460%);
-  }
-}
-.kz-shimmer {
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-  animation: kz-shimmer 1.3s ease-in-out infinite;
-}
-
 /* radar sweep rotation — pure CSS so the disc always spins */
 @keyframes kz-spin {
   to {
     transform: rotate(360deg);
   }
-}
-.kz-spin {
-  animation: kz-spin 1.9s linear infinite;
-  will-change: transform;
-}
-.kz-spin-slow {
-  animation: kz-spin 16s linear infinite reverse;
-  will-change: transform;
 }
 .kz-spin-fast {
   animation: kz-spin 0.85s linear infinite;
@@ -361,69 +296,6 @@
 }
 .kz-sweep {
   animation: kz-sweep 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-}
-
-/* data packets running down the wire */
-@keyframes kz-packet {
-  0% {
-    left: -3%;
-    opacity: 0;
-  }
-  7% {
-    opacity: 1;
-  }
-  93% {
-    opacity: 1;
-  }
-  100% {
-    left: 103%;
-    opacity: 0;
-  }
-}
-.kz-packet {
-  animation: kz-packet 1.5s linear infinite;
-}
-
-/* redirect progress fill */
-@keyframes kz-fill {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-.kz-fill {
-  transform-origin: left;
-  animation: kz-fill 1.5s cubic-bezier(0.3, 0.6, 0.2, 1) forwards;
-}
-
-/* breathing dots after "connecting" */
-@keyframes kz-dot {
-  0%,
-  100% {
-    opacity: 0.2;
-    transform: translateY(0);
-  }
-  50% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
-}
-
-/* packet sweeping along the wipe-veil wire */
-@keyframes kz-veil-wire {
-  0% {
-    transform: translateX(-110%);
-  }
-  100% {
-    transform: translateX(430%);
-  }
-}
-.kz-veil-wire {
-  width: 30%;
-  animation: kz-veil-wire 0.85s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform;
 }
 
 /* ── product switch: skeleton → card crossfade (see components/skeletons.tsx) ── */
@@ -448,64 +320,21 @@ html[data-arrive] .kz-veil-content {
   opacity: 0;
   transition: none;
 }
+:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--kz-coral);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .kz-veil,
-  .kz-veil-content {
-    transition: none;
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
+  html[data-arrive] .kz-veil { opacity: 0; }
+  html[data-arrive] .kz-veil-content { opacity: 1; }
 }
-/* content under the main card hangs below it without taking layout space,
-   so the headline + card stay exactly centered whether it is empty or full */
-.kz-below-card {
-  position: relative;
-  height: 0;
-}
-.kz-below-card > * {
-  position: absolute;
-  inset-inline: 0;
-  /* the gap lives inside the slot: any margin here would shift the
-     centered block vs. the box page and make it jump after a switch */
-  top: 1.25rem;
-}
-/* ── ghost mode: a page rendered as its own skeleton (components/PageGhost.tsx)
-   Layout is untouched — only colors change — so the skeleton is guaranteed
-   to be exactly the size of the real page. Headlines stay visible. */
-@keyframes kz-ghost-pulse {
-  0%, 100% { background-color: rgba(255, 255, 255, 0.05); }
-  50% { background-color: rgba(255, 255, 255, 0.09); }
-}
-.kz-ghost {
-  pointer-events: none;
-  user-select: none;
-}
-.kz-ghost *:not(h1, h1 *) {
-  color: transparent !important;
-  text-shadow: none !important;
-}
-.kz-ghost svg {
-  opacity: 0;
-}
-.kz-ghost :is(p, h2, pre, kbd, span.kz-mono, [data-slot="badge"]):not(h1 *) {
-  background-color: rgba(255, 255, 255, 0.06) !important;
-  border-color: transparent !important;
-  border-radius: 6px;
-  animation: kz-ghost-pulse 1.6s ease-in-out infinite;
-}
-/* no double bars for things nested inside an already-ghosted block */
-.kz-ghost :is(p, h2, pre, span.kz-mono) :is(code, span, kbd) {
-  background: transparent !important;
-  animation: none !important;
-}
-.kz-ghost :is(.kz-cta, .kz-neutral-btn) {
-  background: rgba(255, 255, 255, 0.1) !important;
-  box-shadow: none !important;
-}
-.kz-ghost :is([class*="bg-emerald"], [class*="bg-red"], [class*="bg-amber"]) {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-}
-.kz-ghost .animate-ping {
-  visibility: hidden;
-}
+
 /* page-level veil covers the whole main — square corners */
 .kz-veil-page > * {
   border-radius: 0;

@@ -6,139 +6,128 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, Ban, Check, Info, KeyRound, Loader2, Lock, Plus, X } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
-import { Skeleton } from "@/components/ui/skeleton";
+import { copyText } from "@/lib/clipboard";
 import { KozaFooter, KozaNav } from "./Sections";
-import { hostOf } from "./lib";
+import { hostOf, isWebUrl, normalizeUrl } from "./lib";
 
 /* what the server decided for this visitor (see POST /links/{slug}/resolve) */
+type Unavailable = { type: "unavailable"; status: number; retryAfter?: number };
+
 export type LinkDecision =
   | { type: "redirect"; url: string }
-  | { type: "password"; wrong?: boolean }
-  | { type: "notice"; text: string; url: string }
-  | { type: "block"; text?: string };
-
-type GateState = "loading" | "missing" | "locked" | "notice" | "blocked" | "unlocked";
+  | { type: "password"; token: string; wrong?: boolean }
+  | { type: "notice"; text: string; token: string }
+  | { type: "block"; text?: string }
+  | { type: "missing" }
+  | Unavailable;
 
 const accent = "bg-gradient-to-r from-[var(--kz-coral)] to-[#ffb0a6] bg-clip-text text-transparent";
 
-const HEADLINE: Record<GateState, [string, string]> = {
-  loading: ["Opening", "link"],
+const HEADLINE = {
   missing: ["Link not", "found"],
-  locked: ["Protected", "link"],
+  password: ["Protected", "link"],
   notice: ["Before you", "go"],
-  blocked: ["Access", "restricted"],
-  unlocked: ["Redirecting", "now"],
+  block: ["Access", "restricted"],
+  redirect: ["Open", "destination"],
+  unavailable: ["Link check", "unavailable"],
 };
+
+function reason(problem: Unavailable): string {
+  if (problem.status === 429) return "Too many requests. Please wait before trying again.";
+  if (problem.status === 408 || problem.status === 504) return "The link check timed out.";
+  if (problem.status === 410) return "This visit expired. Reopen the link to start over.";
+  if (problem.status === 0) return "Connection unavailable. Check your network.";
+  if (problem.status === 400 || problem.status === 414) return "This request was not accepted. Check the URL and its parameters.";
+  return "The link service could not complete this check.";
+}
 
 export function LinkGate({
   slug,
   initial,
   query = "",
   referrer = "",
+  visitId,
 }: {
   slug: string;
-  /** decision already made on the server, or "missing"; undefined → ask from the client */
-  initial?: LinkDecision | "missing";
-  /** the visitor's ?query and Referer, so rules see the real ones */
+  initial: LinkDecision;
   query?: string;
   referrer?: string;
+  visitId?: string;
 }) {
   const cleanSlug = slug.trim().toLowerCase();
-  /* when the server already decided, render that state straight away (also
-     in the server HTML) — no loading placeholder, no flash */
-  const [state, setState] = useState<GateState>(() =>
-    initial === "missing"
-      ? "missing"
-      : initial?.type === "notice"
-        ? "notice"
-        : initial?.type === "block"
-          ? "blocked"
-          : initial?.type === "password"
-            ? "locked"
-            : "loading",
-  );
-  const [notice, setNotice] = useState<{ text: string; url: string } | null>(() =>
-    initial && initial !== "missing" && initial.type === "notice"
-      ? { text: initial.text, url: initial.url }
-      : null,
-  );
-  const [blockText, setBlockText] = useState(() =>
-    initial && initial !== "missing" && initial.type === "block" ? initial.text || "" : "",
-  );
+  const [decision, setDecision] = useState(initial);
+  const [problem, setProblem] = useState<Unavailable | null>(initial.type === "unavailable" ? initial : null);
   const [pw, setPw] = useState("");
-  const [pwWrong, setPwWrong] = useState(
-    Boolean(initial && initial !== "missing" && initial.type === "password" && initial.wrong),
-  );
+  const [pwWrong, setPwWrong] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
-  const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [wait, setWait] = useState(initial.type === "unavailable" ? initial.retryAfter ?? 0 : 0);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  const go = (url: string) => {
-    setTargetUrl(url);
-    setState("unlocked");
-    window.location.replace(url);
-  };
-
-  const apply = (d: LinkDecision | "missing") => {
-    if (d === "missing") return setState("missing");
-    if (d.type === "redirect") return go(d.url);
-    if (d.type === "notice") {
-      setNotice({ text: d.text, url: d.url });
-      return setState("notice");
-    }
-    if (d.type === "block") {
-      setBlockText(d.text || "");
-      return setState("blocked");
-    }
-    setState("locked");
-    if (d.wrong) {
-      setPwWrong(true);
-      inputRef.current?.focus();
-    }
-  };
-
-  const resolve = async (password?: string): Promise<LinkDecision | "missing"> => {
-    const r = await fetch(`/api/v1/links/${encodeURIComponent(cleanSlug)}/resolve`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ query, referrer, ...(password ? { password } : {}) }),
-      cache: "no-store",
-    });
-    if (r.status === 404) return "missing";
-    if (!r.ok) throw new Error(String(r.status));
-    return ((await r.json()) as { decision: LinkDecision }).decision;
-  };
-
-  /* apply the server's decision, or ask for one if SSR couldn't */
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
-    let alive = true;
-    const t = window.setTimeout(() => {
-      if (initial) {
-        /* only a redirect still needs doing; other states rendered already */
-        if (initial !== "missing" && initial.type === "redirect") apply(initial);
-        return;
-      }
-      resolve()
-        .then((d) => alive && apply(d))
-        .catch(() => alive && setState("missing"));
-    }, 0);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-  }, []);
+    if (wait <= 0) return;
+    const t = window.setTimeout(() => setWait((remaining) => remaining - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [wait]);
 
-  const unlock = () => {
-    if (!pw.trim() || unlocking) return;
+  const resolve = async () => {
+    if (active.current || wait > 0) return;
+    if (decision.type === "password" && !pw.trim()) return;
+    if ((decision.type === "password" || decision.type === "notice") && !decision.token) {
+      setProblem({ type: "unavailable", status: 410 });
+      return;
+    }
+    const controller = new AbortController();
+    active.current = controller;
     setUnlocking(true);
     setPwWrong(false);
-    resolve(pw)
-      .then(apply)
-      .catch(() => setPwWrong(true))
-      .finally(() => setUnlocking(false));
+    setProblem(null);
+    const body = decision.type === "password"
+      ? { token: decision.token, password: pw.trim() }
+      : decision.type === "notice"
+        ? { token: decision.token, confirm: true }
+        : { visitId, query, referrer };
+    try {
+      const r = await fetch(`/api/v1/links/${encodeURIComponent(cleanSlug)}/resolve`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        cache: "no-store",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (r.status === 404) {
+        setPw("");
+        setDecision({ type: "missing" });
+        return;
+      }
+      if (!r.ok) {
+        setProblem({ type: "unavailable", status: r.status });
+        setWait(Math.max(0, Math.ceil(Number(r.headers.get("retry-after")) || 0)));
+        return;
+      }
+      const next = ((await r.json()) as { decision: LinkDecision }).decision;
+      if (!next || !(next.type in HEADLINE)) throw new Error("Missing decision");
+      setDecision(next);
+      setPw("");
+      if (next.type === "password" && next.wrong) {
+        setPwWrong(true);
+        inputRef.current?.focus();
+      } else if (next.type === "redirect" && isWebUrl(next.url)) {
+        window.location.replace(next.url);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setProblem({ type: "unavailable", status: error instanceof Error && error.name === "TimeoutError" ? 408 : 0 });
+      }
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setUnlocking(false);
+    }
   };
 
-  const [h1, h2] = HEADLINE[state];
+  const [h1, h2] = HEADLINE[decision.type];
+  const targetUrl = decision.type === "redirect" ? normalizeUrl(decision.url) : null;
 
   return (
     <div className="kz-root flex min-h-dvh flex-col">
@@ -149,25 +138,22 @@ export function LinkGate({
         </h1>
 
         <div className="mt-8 w-full max-w-xl">
+          {problem && (
+            <div className="kz-inset mb-4 space-y-3 p-4 text-sm">
+              <p role="alert">{reason(problem)}{problem.status > 0 ? ` (${problem.status})` : ""}</p>
+              {problem.status === 410 ? (
+                <button className="kz-neutral-btn px-4 py-2" onClick={() => window.location.reload()}>Reopen link</button>
+              ) : decision.type === "unavailable" && (
+                <button disabled={unlocking || wait > 0} onClick={() => void resolve()} className="kz-neutral-btn px-4 py-2">
+                  Try again
+                </button>
+              )}
+              {wait > 0 && <p>Retry in {wait}s</p>}
+            </div>
+          )}
           <AnimatePresence mode="wait" initial={false}>
-            {state === "loading" && (
-              <motion.div
-                key="loading"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="kz-edge overflow-hidden p-4"
-              >
-                <Skeleton className="h-10 w-full rounded-xl bg-white/[0.05]" />
-                <div className="mt-3 flex items-center justify-between">
-                  <Skeleton className="h-3.5 w-32 rounded-md bg-white/[0.04]" />
-                  <Skeleton className="h-3.5 w-20 rounded-md bg-white/[0.04]" />
-                </div>
-              </motion.div>
-            )}
-
             {/* ── PASSWORD ─────────────────────────────────────── */}
-            {state === "locked" && (
+            {decision.type === "password" && (
               <motion.div
                 key="locked"
                 initial={{ opacity: 0, y: 10 }}
@@ -195,7 +181,7 @@ export function LinkGate({
                         setPwWrong(false);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") unlock();
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) void resolve();
                       }}
                       type="password"
                       placeholder="Enter password..."
@@ -221,8 +207,8 @@ export function LinkGate({
                     )}
                     <button
                       type="button"
-                      onClick={unlock}
-                      disabled={pw.trim().length === 0 || unlocking}
+                      onClick={() => void resolve()}
+                      disabled={!pw.trim() || unlocking || wait > 0 || problem?.status === 410}
                       className="kz-cta flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-4 text-[13px] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {unlocking ? (
@@ -240,7 +226,7 @@ export function LinkGate({
                   </div>
                   <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
                     {pwWrong ? (
-                      <span className="kz-mono text-[11.5px] text-[var(--kz-coral)]">
+                      <span role="alert" className="kz-mono text-[11.5px] text-[var(--kz-coral)]">
                         Wrong password — try again
                       </span>
                     ) : (
@@ -258,7 +244,7 @@ export function LinkGate({
             )}
 
             {/* ── NOTICE: the owner's message, then Continue ───── */}
-            {state === "notice" && notice && (
+            {decision.type === "notice" && (
               <motion.div
                 key="notice"
                 initial={{ opacity: 0, y: 10 }}
@@ -272,17 +258,18 @@ export function LinkGate({
                     <Info className="h-4 w-4 text-[var(--kz-coral)]" />
                   </span>
                   <p className="min-w-0 whitespace-pre-wrap break-words text-[14.5px] leading-relaxed text-[var(--kz-mist)]">
-                    {notice.text}
+                    {decision.text}
                   </p>
                 </div>
                 <div className="flex items-center justify-between gap-3 border-t border-[var(--kz-hairline)] bg-white/[0.02] p-2 pl-4">
                   <span className="kz-mono min-w-0 truncate text-[11.5px] text-[var(--kz-smoke)]">
-                    continues to <span className="text-[var(--kz-ash)]">{hostOf(notice.url)}</span>
+                    Continue only if you trust this link.
                   </span>
                   <button
                     type="button"
                     autoFocus
-                    onClick={() => go(notice.url)}
+                    onClick={() => void resolve()}
+                    disabled={unlocking || wait > 0 || problem?.status === 410}
                     className="kz-cta flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-[9px] px-4 text-[13px]"
                   >
                     Continue <ArrowRight className="h-3.5 w-3.5" />
@@ -292,7 +279,7 @@ export function LinkGate({
             )}
 
             {/* ── BLOCKED ──────────────────────────────────────── */}
-            {state === "blocked" && (
+            {decision.type === "block" && (
               <motion.div
                 key="blocked"
                 initial={{ opacity: 0, y: 10 }}
@@ -304,7 +291,7 @@ export function LinkGate({
                 <div className="flex min-h-[56px] items-center gap-3 border-b border-[var(--kz-hairline)] bg-white/[0.02] px-4 py-3">
                   <Ban className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
                   <p className="min-w-0 whitespace-pre-wrap break-words text-[14px] text-[var(--kz-mist)]">
-                    {blockText || "This link isn't available to you."}
+                    {decision.text || "This link isn't available to you."}
                   </p>
                 </div>
                 <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
@@ -316,33 +303,34 @@ export function LinkGate({
               </motion.div>
             )}
 
-            {/* ── REDIRECTING ──────────────────────────────────── */}
-            {state === "unlocked" && targetUrl && (
-              <motion.div
-                key="unlocked"
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="kz-edge overflow-hidden pb-2.5"
-              >
-                <div className="flex min-h-[56px] items-center justify-between gap-3 border-b border-[var(--kz-hairline)] bg-white/[0.02] px-4 py-2">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
-                      <Check className="h-4 w-4" strokeWidth={2.5} />
-                    </span>
-                    <span className="kz-mono truncate text-[14px] text-[var(--kz-mist)]">
-                      {hostOf(targetUrl)}
-                    </span>
-                  </div>
-                  <span className="kz-mono text-[11px] text-emerald-400">opening…</span>
-                </div>
-                <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
-                  <span className="kz-mono truncate text-[11.5px] text-[var(--kz-smoke)]">{targetUrl}</span>
-                </div>
-              </motion.div>
+            {decision.type === "redirect" && (
+              <div key="destination" className="kz-edge space-y-4 p-5">
+                {targetUrl ? (
+                  <>
+                    <h2 className="font-medium">
+                      {isWebUrl(targetUrl) ? "Website" : "External application"}: {hostOf(targetUrl)}
+                    </h2>
+                    <p className="kz-mono select-all break-all text-xs text-[var(--kz-ash)]">{targetUrl}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <a className="kz-cta flex items-center gap-2 px-4 py-2 text-sm" href={targetUrl} rel="noreferrer">
+                        {isWebUrl(targetUrl) ? "Open website" : "Open app"} <ArrowRight className="h-4 w-4" />
+                      </a>
+                      <button
+                        type="button"
+                        className="kz-neutral-btn flex items-center gap-2 px-4 py-2 text-sm"
+                        onClick={async () => setCopied(await copyText(targetUrl))}
+                        aria-live="polite"
+                      >
+                        {copied && <Check className="h-4 w-4" />} {copied ? "Copied" : "Copy destination"}
+                      </button>
+                    </div>
+                  </>
+                ) : <p role="alert">This destination cannot be opened.</p>}
+              </div>
             )}
 
             {/* ── 404 ──────────────────────────────────────────── */}
-            {state === "missing" && (
+            {decision.type === "missing" && (
               <motion.div
                 key="missing"
                 initial={{ opacity: 0, y: 10 }}

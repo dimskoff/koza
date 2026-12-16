@@ -35,17 +35,11 @@ export function KozaSite() {
           )}
         </div>
 
-        {/* Zero-height slot: the list hangs below the centered card, so the card
-            never moves when the local list hydrates or changes. */}
-        <div className="kz-below-card w-full max-w-xl">
-          <div
-            className={`transition-opacity duration-150 ${
-              leavingForBox ? "pointer-events-none opacity-0" : "opacity-100"
-            }`}
-          >
+        {!leavingForBox && (
+          <div className="mt-4 w-full max-w-xl">
             <RecentLinks />
           </div>
-        </div>
+        )}
       </main>
       )}
       <KozaFooter />

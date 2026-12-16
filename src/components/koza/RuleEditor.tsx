@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { useEffect, type Dispatch, type SetStateAction } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
+import { Dialog } from "@/components/ui/dialog";
+import contract from "../../../server/contract.json";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowDown, ArrowUp, ChevronDown, Globe, Plus, Sparkles, Trash2, Waypoints, X } from "lucide-react";
 import {
@@ -14,13 +15,16 @@ import {
   newCondition,
   newRule,
   PRESETS,
+  PROFILES,
+  previewRule,
+  ruleError,
   type CondDraft,
   type FieldId,
   type RuleDraft,
 } from "./rules";
 
 const inputCls =
-  "kz-mono h-8 min-w-0 rounded-md border border-[var(--kz-hairline)] bg-white/[0.03] px-2.5 text-[12.5px] text-[var(--kz-mist)] outline-none transition-colors placeholder:text-[var(--kz-smoke)] focus:border-[rgba(255,99,99,0.45)]";
+  "kz-mono h-10 sm:h-9 min-w-0 rounded-md border border-[var(--kz-hairline)] bg-white/[0.03] px-2.5 text-[12.5px] text-[var(--kz-mist)] outline-none transition-colors placeholder:text-[var(--kz-smoke)] focus:border-[rgba(255,99,99,0.45)]";
 
 function Select({
   value,
@@ -71,13 +75,13 @@ function ConditionRow({
   const showValue = meta.kind !== "none" && !(c.field === "param" && c.op === "exists");
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-col items-stretch gap-1.5 sm:flex-row sm:flex-wrap sm:items-center">
       <Select
         label="Condition"
         value={c.field}
         onChange={setField}
         options={FIELD_ORDER.map((f) => ({ id: f, label: FIELDS[f].label }))}
-        className="w-[128px]"
+        className="w-full sm:w-[158px]"
       />
       {c.field === "param" && (
         <input
@@ -86,7 +90,8 @@ function ConditionRow({
           placeholder="name"
           aria-label="Parameter name"
           spellCheck={false}
-          className={`${inputCls} w-[84px]`}
+          maxLength={64}
+          className={`${inputCls} w-full sm:w-[90px]`}
         />
       )}
       <Select
@@ -94,7 +99,7 @@ function ConditionRow({
         value={c.op}
         onChange={(op) => onChange({ ...c, op })}
         options={meta.ops}
-        className="w-[108px]"
+        className="w-full sm:w-[138px]"
       />
       {showValue &&
         (meta.kind === "select" ? (
@@ -103,19 +108,21 @@ function ConditionRow({
             value={c.value}
             onChange={(value) => onChange({ ...c, value })}
             options={meta.options!}
-            className="min-w-[120px] flex-1"
+            className="w-full sm:min-w-[155px] sm:flex-1"
           />
         ) : (
           <input
             value={c.value}
             onChange={(e) => onChange({ ...c, value: e.target.value })}
-            type={meta.kind === "date" ? "datetime-local" : meta.kind === "text" ? "text" : "number"}
+            type={meta.kind === "date" ? "datetime-local" : meta.kind === "number" || meta.kind === "percent" ? "number" : "text"}
+            maxLength={contract.maxValue}
+            step={meta.kind === "number" || meta.kind === "percent" ? 1 : undefined}
             min={meta.kind === "percent" ? 1 : meta.kind === "number" ? 0 : undefined}
-            max={meta.kind === "percent" ? 99 : undefined}
+            max={meta.kind === "percent" ? 99 : meta.kind === "number" ? 1_000_000_000 : undefined}
             placeholder={meta.placeholder}
             aria-label="Value"
             spellCheck={false}
-            className={`${inputCls} min-w-[96px] flex-1 [color-scheme:dark]`}
+            className={`${inputCls} w-full sm:min-w-[108px] sm:flex-1 [color-scheme:dark]`}
           />
         ))}
       {meta.suffix && <span className="kz-mono text-[11px] text-[var(--kz-smoke)]">{meta.suffix}</span>}
@@ -140,6 +147,7 @@ function RuleCard({
   r,
   index,
   count,
+  error,
   onChange,
   onRemove,
   onMove,
@@ -147,6 +155,7 @@ function RuleCard({
   r: RuleDraft;
   index: number;
   count: number;
+  error: string | null;
   onChange: (r: RuleDraft) => void;
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
@@ -162,37 +171,11 @@ function RuleCard({
       exit={{ opacity: 0, transition: { duration: 0.15 } }}
       transition={{ duration: 0.22 }}
       className="kz-inset p-3"
+      role="group"
+      aria-label={`Rule ${index + 1}`}
     >
-      <div className="flex gap-2">
-        <span className={`${tag} text-[var(--kz-coral)]`}>if</span>
-        <div className="min-w-0 flex-1 space-y-1.5">
-          {r.when.length === 0 && (
-            <p className="kz-mono pt-1.5 text-[12px] text-[var(--kz-ash)]">
-              always <span className="text-[var(--kz-smoke)]">— every visitor</span>
-            </p>
-          )}
-          {r.when.map((c, k) => (
-            <div key={c.id}>
-              {k > 0 && <span className="kz-mono mb-1 block text-[10px] uppercase text-[var(--kz-smoke)]">and</span>}
-              <ConditionRow
-                c={c}
-                onChange={(nc) => onChange({ ...r, when: r.when.map((x) => (x.id === c.id ? nc : x)) })}
-                onRemove={() => onChange({ ...r, when: r.when.filter((x) => x.id !== c.id) })}
-              />
-            </div>
-          ))}
-          {r.when.length < MAX_CONDITIONS && (
-            <button
-              type="button"
-              onClick={() => onChange({ ...r, when: [...r.when, newCondition()] })}
-              className="kz-mono flex cursor-pointer items-center gap-1 pt-0.5 text-[11.5px] text-[var(--kz-ash)] hover:text-[var(--kz-mist)]"
-            >
-              <Plus className="h-3 w-3" /> {r.when.length ? "and…" : "add a condition"}
-            </button>
-          )}
-        </div>
-        <div className="flex shrink-0 items-start gap-0.5">
-          <span className="kz-mono px-1 pt-1.5 text-[10.5px] text-[var(--kz-smoke)]">#{index + 1}</span>
+        <div className="mb-2 flex items-center justify-end gap-1">
+          <span className="kz-mono mr-auto px-1 text-[10.5px] text-[var(--kz-smoke)]">Rule #{index + 1}</span>
           <button
             type="button"
             disabled={index === 0}
@@ -220,71 +203,119 @@ function RuleCard({
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <span className={`${tag} text-[var(--kz-coral)]`}>if</span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          {r.when.length === 0 && (
+            <p className="kz-mono pt-1.5 text-[12px] text-[var(--kz-ash)]">
+              Always · this rule applies to every remaining visitor.
+            </p>
+          )}
+          {r.when.map((c, k) => (
+            <div key={c.id}>
+              {k > 0 && <span className="kz-mono mb-1 block text-[10px] uppercase text-[var(--kz-smoke)]">and</span>}
+              <ConditionRow
+                c={c}
+                onChange={(nc) => onChange({ ...r, when: r.when.map((x) => (x.id === c.id ? nc : x)) })}
+                onRemove={() => onChange({ ...r, when: r.when.filter((x) => x.id !== c.id) })}
+              />
+            </div>
+          ))}
+          {r.when.length < MAX_CONDITIONS && (
+            <button
+              type="button"
+              onClick={() => onChange({ ...r, when: [...r.when, newCondition()] })}
+              className="kz-mono flex cursor-pointer items-center gap-1 pt-0.5 text-[11.5px] text-[var(--kz-ash)] hover:text-[var(--kz-mist)]"
+            >
+              <Plus className="h-3 w-3" /> {r.when.length ? "and…" : "add a condition"}
+            </button>
+          )}
+        </div>
+
       </div>
 
-      <div className="mt-2.5 flex gap-2 border-t border-[var(--kz-hairline)] pt-2.5">
+      <div className="mt-2.5 flex flex-col gap-2 sm:flex-row border-t border-[var(--kz-hairline)] pt-2.5">
         <span className={`${tag} text-emerald-400/90`}>then</span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-start gap-1.5">
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5 sm:flex-row sm:flex-wrap">
           <Select
             label="Action"
             value={r.action}
-            onChange={(a) => onChange({ ...r, action: a as RuleDraft["action"] })}
+            onChange={(a) => onChange({ ...r, action: a as RuleDraft["action"], password: "" })}
             options={ACTIONS}
-            className="w-[150px]"
+            className="w-full sm:w-[188px]"
           />
-          {r.action === "notice" ? (
+          {r.action === "notice" || r.action === "block" ? (
             <textarea
               value={r.text}
               onChange={(e) => onChange({ ...r, text: e.target.value })}
               placeholder={action.placeholder}
-              maxLength={500}
+              maxLength={contract.maxText}
               rows={2}
-              aria-label="Notice text"
-              className={`${inputCls} h-auto min-h-8 min-w-[180px] flex-1 resize-y py-1.5 font-sans`}
+              aria-label={r.action === "notice" ? "Notice text" : "Block message"}
+              className={`${inputCls} h-auto min-h-20 w-full resize-y py-1.5 font-sans sm:min-w-[160px] sm:flex-1`}
             />
           ) : (
             <input
-              value={r.action === "redirect" ? r.url : r.action === "password" ? r.password : r.text}
-              onChange={(e) =>
-                onChange({
-                  ...r,
-                  ...(r.action === "redirect"
-                    ? { url: e.target.value }
-                    : r.action === "password"
-                      ? { password: e.target.value }
-                      : { text: e.target.value }),
-                })
-              }
+              value={r.action === "redirect" ? r.url : r.password}
+              onChange={(e) => onChange({ ...r, ...(r.action === "redirect" ? { url: e.target.value } : { password: e.target.value }) })}
+              autoComplete={r.action === "password" ? "new-password" : "off"}
               type={r.action === "password" ? "password" : "text"}
               placeholder={action.placeholder}
-              maxLength={r.action === "redirect" ? 2048 : 500}
+              maxLength={r.action === "redirect" ? contract.maxUrlLength : undefined}
               aria-label={action.label}
               spellCheck={false}
-              className={`${inputCls} min-w-[180px] flex-1`}
+              className={`${inputCls} w-full sm:min-w-[160px] sm:flex-1`}
             />
           )}
         </div>
       </div>
+      {error && <p className="mt-2 text-xs text-[var(--kz-coral)]" role="status">{error}</p>}
     </motion.div>
   );
 }
 
-/* ── Rules modal ──────────────────────────────────────────────────────
-   Hidden behind a small "Rules" button so the shortener stays compact.
-   Empty state = ready-made scenarios as cards (one click each); every
-   rule then reads like a sentence: IF … THEN …. */
-export function RulesModal({
-  open,
-  onClose,
-  rules,
-  onChange,
-}: {
-  open: boolean;
+function Preview({ rules, globalPassword }: { rules: RuleDraft[]; globalPassword: boolean }) {
+  const [query, setQuery] = useState("?src=tg");
+  const [visits, setVisits] = useState("0");
+  return (
+    <details className="kz-inset mt-3 p-3 text-xs text-[var(--kz-ash)]">
+      <summary className="cursor-pointer text-[var(--kz-mist)]">Preview sample visitors</summary>
+      <div className="my-3 grid gap-2 sm:grid-cols-2">
+        <label>URL parameters
+          <input className={`${inputCls} mt-1 w-full`} value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <label>Prior visits
+          <input className={`${inputCls} mt-1 w-full`} value={visits} type="number" min={0} step={1} onChange={(e) => setVisits(e.target.value)} />
+        </label>
+      </div>
+      {globalPassword && <p className="mb-1">The link password is required first.</p>}
+      <ul className="space-y-1 break-words" aria-live="polite">
+        {PROFILES.map((profile) => (
+          <li key={profile.label}>
+            <strong>{profile.label}:</strong> {/^\d+$/.test(visits) ? previewRule(rules, profile, query, Number(visits)) : "Enter a whole visit count."}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+interface RulesProps {
   onClose: () => void;
   rules: RuleDraft[];
-  /* functional updates, so quick successive clicks never drop a change */
-  onChange: Dispatch<SetStateAction<RuleDraft[]>>;
-}) {
+  onChange: (rules: RuleDraft[]) => void;
+  globalPassword: boolean;
+}
+
+// Unmount on cancel so an uncommitted password, URL or rule cannot leak into a later draft.
+export function RulesModal({ open, ...props }: RulesProps & { open: boolean }) {
+  return open ? <RulesDraft {...props} /> : null;
+}
+
+function RulesDraft({ rules: saved, onChange: apply, onClose, globalPassword }: RulesProps) {
+  const [rules, onChange] = useState(saved);
+  const errors = rules.map((r, i) => ruleError(r, rules.slice(0, i), globalPassword));
+  const invalid = errors.findIndex(Boolean);
   const add = (r: RuleDraft) => onChange((prev) => (prev.length < MAX_RULES ? [...prev, r] : prev));
   const move = (i: number, dir: -1 | 1) =>
     onChange((prev) => {
@@ -295,61 +326,38 @@ export function RulesModal({
       return next;
     });
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
-
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
-          onClick={onClose}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Link rules"
-        >
+  return (
+    <Dialog
+      label="Link rules"
+      onClose={onClose}
+      className="items-end justify-center backdrop:backdrop-blur-sm sm:items-center sm:p-4"
+    >
           <motion.div
             initial={{ y: 24, opacity: 0, scale: 0.98 }}
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 16, opacity: 0 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            onClick={(e) => e.stopPropagation()}
             className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[var(--kz-hairline-strong)] bg-[#0c0d0f] shadow-[0_24px_80px_rgba(0,0,0,0.6)] sm:rounded-2xl"
           >
             {/* header */}
-            <div className="flex items-start justify-between gap-4 border-b border-[var(--kz-hairline)] px-5 py-4">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--kz-hairline)] px-4 py-2 sm:px-5 sm:py-4">
               <div>
                 <p className="flex items-center gap-2 text-[16px] font-medium text-[var(--kz-mist)]">
                   <Waypoints className="h-4 w-4 text-[var(--kz-coral)]" />
                   Link rules
                 </p>
-                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--kz-smoke)]">
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--kz-smoke)] [@media(max-height:500px)]:hidden">
                   Decide who goes where. Rules are checked top to bottom — the first one that fits
                   wins. Everyone else simply opens your link.
                 </p>
               </div>
-              <button type="button" onClick={onClose} className="kz-ghost-btn rounded-lg p-1.5" aria-label="Close">
+              <button type="button" onClick={onClose} className="kz-ghost-btn rounded-lg p-1.5" aria-label="Discard changes and close">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {/* body */}
-            <div className="kz-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div className="kz-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-5 sm:py-4">
               {rules.length === 0 ? (
                 <>
                   <p className="kz-mono mb-2.5 text-[11px] uppercase tracking-wider text-[var(--kz-smoke)]">
@@ -388,6 +396,7 @@ export function RulesModal({
                           r={r}
                           index={i}
                           count={rules.length}
+                          error={errors[i]}
                           onChange={(nr) => onChange((prev) => prev.map((x) => (x.id === r.id ? nr : x)))}
                           onRemove={() => onChange((prev) => prev.filter((x) => x.id !== r.id))}
                           onMove={(dir) => move(i, dir)}
@@ -396,6 +405,7 @@ export function RulesModal({
                     </AnimatePresence>
                   </div>
 
+                  {invalid < 0 && <Preview rules={rules} globalPassword={globalPassword} />}
                   {rules.length < MAX_RULES && (
                     <div className="mt-3">
                       <button
@@ -426,39 +436,35 @@ export function RulesModal({
               )}
             </div>
 
-            {/* footer */}
-            <div className="flex items-center justify-between gap-3 border-t border-[var(--kz-hairline)] px-5 py-3">
-              <span className="kz-mono flex items-center gap-1.5 text-[11px] text-[var(--kz-smoke)]">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--kz-hairline)] px-3 py-2 sm:px-5 sm:py-3">
+              <span className="kz-mono flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--kz-smoke)]">
                 {rules.some((r) => r.when.some((c) => FIELDS[c.field].geo)) && (
-                  <>
-                    <Globe className="h-3 w-3" /> country / VPN checked by IP lookup ·{" "}
-                  </>
+                  <span className="flex items-center gap-1"><Globe className="h-3 w-3" /> IP lookup if enabled</span>
                 )}
-                {rules.length}/{MAX_RULES} rules
+                {invalid >= 0 ? `Check rule #${invalid + 1}` : `${rules.length}/${MAX_RULES} rules`}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-xs">
                 {rules.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onChange([])}
-                    className="kz-mono cursor-pointer rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--kz-ash)] hover:text-[var(--kz-coral)]"
-                  >
+                  <button type="button" onClick={() => onChange([])} className="kz-ghost-btn rounded-lg px-2 py-2">
                     Clear all
                   </button>
                 )}
+                <button type="button" onClick={onClose} className="kz-ghost-btn rounded-lg px-2 py-2">Cancel</button>
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="kz-cta flex h-9 cursor-pointer items-center rounded-[9px] px-4 text-[13px]"
+                  disabled={invalid >= 0}
+                  onClick={() => {
+                    if (invalid >= 0) return;
+                    apply(rules);
+                    onClose();
+                  }}
+                  className="kz-cta flex h-9 items-center rounded-[9px] px-4 text-[13px] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  Done
+                  Apply rules
                 </button>
               </div>
             </div>
           </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>,
-    document.body,
+    </Dialog>
   );
 }
