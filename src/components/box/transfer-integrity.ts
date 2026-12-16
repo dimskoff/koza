@@ -54,12 +54,23 @@ export interface FileSink {
   abort(): Promise<void>;
 }
 
+async function writeToDisk<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "QuotaExceededError") {
+      throw new Error("Not enough storage to save this file. Free up space or choose another destination, then try again.");
+    }
+    throw error;
+  }
+}
+
 export async function diskSink(handle: FileSystemFileHandle): Promise<FileSink> {
-  const stream = await handle.createWritable();
+  const stream = await writeToDisk(() => handle.createWritable());
   return {
-    write: (bytes) => stream.write(bytes),
+    write: (bytes) => writeToDisk(() => stream.write(bytes)),
     async commit() {
-      await stream.close();
+      await writeToDisk(() => stream.close());
       return handle.getFile();
     },
     abort: () => stream.abort(),
