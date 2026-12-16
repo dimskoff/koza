@@ -17,10 +17,11 @@
 
 "use strict";
 
-const { isIP } = require("node:net");
+const { publicIp } = require("./public-ip");
 const LOOKUP_TIMEOUT_MS = 1500;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 20_000;
+const MAX_INFLIGHT = 64;
 const PROXYCHECK_KEY = (process.env.KOZA_PROXYCHECK_KEY || "").trim();
 const DISABLED = /^(0|false|off|no)$/i.test(String(process.env.KOZA_GEO_LOOKUP || ""));
 
@@ -92,29 +93,14 @@ const UNKNOWN = Object.freeze({ country: null, vpn: null, datacenter: null, sour
 const countryOf = (v) => typeof v === "string" && /^[a-z]{2}$/i.test(v) ? v.toUpperCase() : null;
 
 function isPublicIp(ip) {
-  if (typeof ip !== "string" || !isIP(ip)) return false;
-  const v4 = ip.replace(/^::ffff:/, "");
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(v4)) {
-    const [a, b] = v4.split(".").map(Number);
-    return !(
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
-  }
-  const v6 = ip.toLowerCase();
-  return !(v6 === "::1" || v6 === "::" || /^f[cd]|^fe[89ab]|^ff/.test(v6));
+  return publicIp(ip) !== null;
 }
 
-async function getJson(url) {
+async function getJson(url, signal) {
   const r = await fetch(url, {
     headers: { accept: "application/json", "user-agent": "koza-link-rules/1" },
-    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]),
+    redirect: "error",
   });
   if (!r.ok) throw new Error(`http ${r.status}`);
   return r.json();
@@ -163,7 +149,12 @@ async function lookupUncached(ip, readJson) {
 function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.now } = {}) {
   const cache = new Map();
   const inflight = new Map();
-  let stopped = false;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const requestJson = (url) => {
+    signal.throwIfAborted();
+    return readJson(url, signal);
+  };
 
   function prune() {
     const current = now();
@@ -175,15 +166,17 @@ function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.n
   // Old addresses must disappear even when the same visitor never returns.
   const timer = disabled ? null : setInterval(prune, 60_000).unref();
 
-  async function lookupIp(ip) {
-    if (stopped || disabled || !isPublicIp(ip)) return UNKNOWN;
+  async function lookupIp(value) {
+    if (signal.aborted || disabled) return UNKNOWN;
+    const ip = publicIp(value);
+    if (!ip) return UNKNOWN;
     const hit = cache.get(ip);
     if (hit && now() < hit.expiresAt) return hit.value;
     if (inflight.has(ip)) return inflight.get(ip);
-    if (inflight.size >= CACHE_MAX) return UNKNOWN;
-    const request = lookupUncached(ip, readJson).then((value) => {
+    if (inflight.size >= MAX_INFLIGHT) return UNKNOWN;
+    const request = lookupUncached(ip, requestJson).then((value) => {
       inflight.delete(ip);
-      if (stopped) return UNKNOWN;
+      if (signal.aborted) return UNKNOWN;
       cache.delete(ip);
       if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
       const ttl = value.source === "none" ? 60_000 : CACHE_TTL_MS;
@@ -195,7 +188,7 @@ function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.n
   }
 
   function dispose() {
-    stopped = true;
+    controller.abort();
     clearInterval(timer);
     cache.clear();
     inflight.clear();

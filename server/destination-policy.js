@@ -3,6 +3,8 @@
 
 const fs = require("node:fs/promises");
 const { domainToASCII } = require("node:url");
+const { isIP } = require("node:net");
+const { publicIp } = require("./public-ip");
 const contract = require("./contract.json");
 
 const MAX_URL_LENGTH = contract.maxUrlLength;
@@ -46,22 +48,7 @@ function isPrivateHost(hostname) {
   if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
     return true;
   }
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
-    const [a, b] = h.split(".").map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127)
-    );
-  }
-  if (h.includes(":")) {
-    return h === "::1" || h === "::" || /^f[cd]/i.test(h) || /^fe80/i.test(h) || h.startsWith("::ffff:");
-  }
-  return false;
+  return isIP(h) !== 0 && !publicIp(h);
 }
 
 class PolicyUnavailable extends Error {}

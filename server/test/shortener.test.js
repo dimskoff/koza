@@ -129,3 +129,17 @@ test("one deduplicated destination batch uses a deadline and an explicit provide
   await assert.rejects(check, PolicyUnavailable);
   assert.equal(calls, 3);
 });
+
+test("local and special-use literal destinations are never sent to the optional provider", async (t) => {
+  let requests = 0;
+  const policy = createDestinationPolicy({
+    key: "mock", readFile: async () => Buffer.from(""),
+    fetchImpl: async () => { requests++; return Response.json({}); },
+  });
+  t.after(policy.dispose);
+  for (const host of ["127.0.0.1", "192.0.2.42", "[::1]", "[fe90::2]", "[2001:db8::1]"]) {
+    const outcome = await policy.check(["https://" + host + "/"], AbortSignal.timeout(1000));
+    assert.match(outcome, /private or local/);
+  }
+  assert.equal(requests, 0);
+});
