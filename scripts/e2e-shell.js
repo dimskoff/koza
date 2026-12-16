@@ -38,11 +38,28 @@ async function main() {
         "Primary action should be below the headline and visible without scrolling");
     }
 
-    for (const width of [800, 320]) {
+    const shorten = page.getByRole("button", { name: "Shorten link", exact: true });
+    const centerY = (box) => box.y + box.height / 2;
+
+    for (const width of [1280, 800, 320]) {
       await page.setViewportSize({ width, height: 700 });
       await page.emulateMedia({ reducedMotion: width === 320 ? "reduce" : "no-preference" });
       await page.goto(links);
-      await check("Links", "Short links, zero strings.", page.getByRole("button", { name: "Shorten link", exact: true }));
+      await check("Links", "Short links, zero strings.", shorten);
+      const [input, submit, options, rules] = await Promise.all([
+        page.getByLabel("Destination URL to shorten").boundingBox(),
+        shorten.boundingBox(),
+        page.getByRole("button", { name: "Advanced options", exact: true }).boundingBox(),
+        page.getByRole("button", { name: "Rules", exact: true }).boundingBox(),
+      ]);
+      assert.ok(input && submit && options && rules, "All shortener controls must be visible");
+      assert.ok(Math.abs(centerY(input) - centerY(submit)) < 2 && input.x + input.width <= submit.x,
+        "Input and Shorten link must share the top row");
+      assert.ok(Math.abs(centerY(options) - centerY(rules)) < 2 && options.x + options.width <= rules.x &&
+        options.y >= input.y + input.height, "Advanced options and Rules must share the row below");
+      assert.ok([submit, options, rules].every(({ height, width }) => height >= 44 && width >= 44),
+        "Keep 44px targets even in the compact layout");
+      assert.equal(await page.getByText("Enter ↵", { exact: true }).isVisible(), width >= 768);
       await product("Box").click();
       await page.waitForURL((url) => url.origin === box);
       await check("Box", "Files that travel straight.", page.getByRole("button", { name: /Choose files/i }));
@@ -51,7 +68,7 @@ async function main() {
       await page.getByLabel("Destination URL to shorten").waitFor();
     }
     assert.deepEqual(unexpected, []);
-    console.log("PASS: product switch, original headings and visible primary actions at 320/800px (" + engine + ")");
+    console.log("PASS: product switch, original headings and visible primary actions and shortener rows at 320/800/1280px (" + engine + ")");
   } finally {
     await browser.close();
   }

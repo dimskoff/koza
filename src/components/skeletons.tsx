@@ -7,14 +7,17 @@ import { useEffect, useState, type ReactNode } from "react";
    inputs, labels, or focusable controls during a product switch. */
 export function ShortenerSkeleton() {
   return (
-    <div className="kz-edge w-full px-3 pt-3 pb-1.5 sm:px-4 sm:pt-4 sm:pb-2" aria-hidden="true">
-      <div className="flex flex-col gap-2.5 min-[500px]:flex-row">
-        <span className="h-[52px] rounded-xl bg-white/[0.05] min-[500px]:flex-1" />
-        <span className="min-h-12 rounded-xl bg-white/[0.09] min-[500px]:w-40" />
+    <div className="kz-edge w-full" aria-hidden="true">
+      <div className="flex items-center justify-between gap-2 rounded-t-[15px] border-b border-[var(--kz-hairline)] bg-white/[0.02] py-1.5 pr-2 pl-4">
+        <span className="h-4 w-28 rounded bg-white/[0.05]" />
+        <span className="h-11 w-29 rounded-[10px] bg-white/[0.09] sm:w-31" />
       </div>
-      <div className="mt-1.5 flex h-11 items-center gap-5 px-2">
-        <span className="h-3 w-28 rounded bg-white/[0.05]" />
-        <span className="h-3 w-14 rounded bg-white/[0.05]" />
+      <div className="flex h-11 items-center justify-between gap-2 px-4">
+        <div className="flex items-center gap-5">
+          <span className="h-3 w-28 rounded bg-white/[0.05]" />
+          <span className="h-3 w-12 rounded bg-white/[0.05]" />
+        </div>
+        <span className="hidden h-3 w-26 rounded bg-white/[0.05] md:block" />
       </div>
     </div>
   );

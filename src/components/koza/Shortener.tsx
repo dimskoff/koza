@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
-  ChevronDown,
+  AtSign,
   Check,
   Copy,
   KeyRound,
@@ -18,7 +18,7 @@ import {
   Plus,
   QrCode,
   Link2,
-  SlidersHorizontal,
+  Sparkles,
   X,
   Waypoints,
 } from "lucide-react";
@@ -285,10 +285,10 @@ export function Shortener() {
         disabled={!hydrated || working}
         aria-busy={!hydrated || working}
         aria-label="Shorten a link"
-        className="kz-edge min-w-0 px-3 pt-3 pb-1.5 sm:px-4 sm:pt-4 sm:pb-2"
+        className="kz-edge min-w-0"
       >
         {isDone ? (
-          <div className="animate-in fade-in duration-200">
+          <div className="animate-in px-3 pt-3 pb-1.5 fade-in duration-200 sm:px-4 sm:pt-4 sm:pb-2">
             <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center">
               <button
                 type="button"
@@ -358,83 +358,79 @@ export function Shortener() {
           </div>
         ) : (
           <>
-            <div className="flex min-w-0 flex-col gap-2.5 min-[500px]:flex-row">
-              <div className="kz-inset group flex min-w-0 flex-1 items-center gap-3 pr-1 pl-4">
-                <Link2
-                  aria-hidden="true"
-                  className="size-5 shrink-0 text-[var(--kz-smoke)] transition-colors group-focus-within:text-[var(--kz-coral)]"
-                />
-                <input
-                  ref={inputRef}
-                  value={destination}
-                  onChange={(e) => setDestination(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) void shorten();
-                  }}
-                  type="text"
-                  inputMode="url"
-                  enterKeyHint="go"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="Paste a link..."
-                  aria-label="Destination URL to shorten"
-                  className="h-[52px] min-w-0 flex-1 bg-transparent pr-1 text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)]"
-                />
-                {destination && (
-                  <button
-                    type="button"
-                    onClick={reset}
-                    className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
-                    aria-label="Clear input"
-                  >
-                    <X className="size-[18px]" />
-                  </button>
-                )}
-              </div>
+            <div className="flex min-w-0 items-center gap-1 rounded-t-[15px] border-b border-[var(--kz-hairline)] bg-white/[0.02] py-1.5 pr-2 pl-4 transition-colors has-[input:focus]:bg-white/[0.045] sm:gap-2">
+              <input
+                ref={inputRef}
+                value={destination}
+                onChange={(e) => setDestination(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) void shorten();
+                }}
+                type="text"
+                inputMode="url"
+                enterKeyHint="go"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Paste a link..."
+                aria-label="Destination URL to shorten"
+                className="h-11 min-w-0 flex-1 bg-transparent text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)] focus-visible:outline-hidden! focus-visible:shadow-[inset_0_-2px_var(--kz-coral)]"
+              />
+              {destination && (
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
+                  aria-label="Clear input"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void shorten()}
                 disabled={working}
-                className="kz-cta group flex min-h-12 shrink-0 cursor-pointer items-center justify-center gap-2.5 px-5 text-[15px] disabled:cursor-not-allowed disabled:opacity-80 sm:px-6"
+                className="kz-cta flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 px-3 text-[13px] disabled:cursor-not-allowed disabled:opacity-80 sm:px-4"
               >
                 {working ? (
-                  <><Loader2 className="size-[18px] animate-spin" /> Shortening…</>
+                  <><Loader2 className="size-4 animate-spin" /> Shortening…</>
                 ) : (
-                  <>Shorten link <ArrowRight className="size-[18px] transition-transform group-hover:translate-x-0.5" /></>
+                  <><Sparkles className="size-4" aria-hidden="true" /> Shorten link</>
                 )}
               </button>
             </div>
 
-            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3">
-              <div className="flex flex-wrap items-center gap-x-1 sm:gap-x-2">
+            <div className="flex min-h-11 items-center justify-between gap-2 px-4">
+              <div className="-ml-1.5 flex min-w-0 items-center gap-1 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setAdvancedOpen((v) => !v)}
                   aria-expanded={advancedOpen}
                   aria-controls={advancedOpen ? "kz-link-options" : undefined}
-                  className="kz-ghost-btn flex min-h-11 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium aria-expanded:bg-white/5 sm:gap-2 sm:px-2.5 sm:text-sm"
+                  className="kz-ghost-btn flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium"
                 >
-                  {passwordOn ? (
-                    <Lock className="size-4 text-[var(--kz-coral)]" aria-label="Password protection selected" />
-                  ) : (
-                    <SlidersHorizontal className="size-4" aria-hidden="true" />
-                  )}
-                  Advanced options
-                  <ChevronDown
-                    className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""} ${rules.length ? "max-[360px]:hidden" : ""}`}
-                    aria-hidden="true"
+                  <AtSign
+                    className={passwordOn ? "size-3.5 text-[var(--kz-coral)]" : "size-3.5"}
+                    aria-hidden={!passwordOn}
+                    aria-label={passwordOn ? "Password protection selected" : undefined}
                   />
+                  Advanced options
+                  <span
+                    className={`text-[11px] transition-transform ${advancedOpen ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  >
+                    ▾
+                  </span>
                 </button>
-                <span className="h-4 w-px bg-[var(--kz-hairline-strong)] max-[360px]:hidden" aria-hidden="true" />
+                <span className="h-3 w-px shrink-0 bg-[var(--kz-hairline-strong)]" aria-hidden="true" />
                 <button
                   type="button"
                   onClick={() => setRulesOpen(true)}
                   aria-haspopup="dialog"
-                  className="kz-ghost-btn flex min-h-11 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium sm:gap-2 sm:px-2.5 sm:text-sm"
+                  className="kz-ghost-btn flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium"
                   title="Route, block or warn visitors by device, country, VPN…"
                 >
-                  <Waypoints className="size-4" aria-hidden="true" />
+                  <Waypoints className="size-3.5" aria-hidden="true" />
                   Rules
                   {rules.length > 0 && (
                     <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-[var(--kz-ember)] px-1 text-xs leading-5 text-[var(--kz-coral)]">
@@ -443,13 +439,13 @@ export function Shortener() {
                   )}
                 </button>
               </div>
-              <span className="hidden items-center gap-2 pr-1 text-xs text-[var(--kz-smoke)] sm:inline-flex">
-                <Kbd className="h-6 text-xs">Enter ↵</Kbd> to shorten
+              <span className="hidden shrink-0 items-center gap-1.5 text-xs text-[var(--kz-smoke)] md:inline-flex">
+                <Kbd>Enter ↵</Kbd> to shorten
               </span>
             </div>
 
             {advancedOpen && (
-              <div id="kz-link-options" className="mt-1.5 grid min-w-0 animate-in grid-cols-1 gap-4 border-t border-[var(--kz-hairline)] pt-4 pb-3 fade-in duration-200 sm:grid-cols-2">
+              <div id="kz-link-options" className="mx-4 grid min-w-0 animate-in grid-cols-1 gap-4 border-t border-[var(--kz-hairline)] pt-4 pb-3 fade-in duration-200 sm:grid-cols-2">
                 <div className="min-w-0">
                   <label htmlFor="kz-slug" className="mb-2 block text-sm font-medium">
                     Custom slug
