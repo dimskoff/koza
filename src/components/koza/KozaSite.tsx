@@ -22,25 +22,19 @@ export function KozaSite() {
       {isSubPage(target) ? (
         <GhostMain page={target} />
       ) : (
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-8">
-        <Headline product={leavingForBox ? "box" : "url"} />
-
-        <div className="mt-8 w-full max-w-xl">
-          {leavingForBox ? (
-            <TransferSkeleton />
-          ) : (
-            <ArrivalVeil skeleton={<ShortenerSkeleton />}>
-              <Shortener />
-            </ArrivalVeil>
-          )}
-        </div>
-
-        {!leavingForBox && (
-          <div className="mt-4 w-full max-w-xl">
-            <RecentLinks />
+        <main className="kz-main">
+          <Headline product={leavingForBox ? "box" : "url"} />
+          <div className="mt-8 w-full max-w-2xl">
+            {leavingForBox ? (
+              <TransferSkeleton />
+            ) : (
+              <ArrivalVeil skeleton={<ShortenerSkeleton />}>
+                <Shortener />
+              </ArrivalVeil>
+            )}
           </div>
-        )}
-      </main>
+          {!leavingForBox && <RecentLinks />}
+        </main>
       )}
       <KozaFooter />
     </div>
