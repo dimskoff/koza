@@ -1,0 +1,87 @@
+# Box transfer contract
+
+Use one API process per installation. The room registry survives a restart;
+live peers, unlock grants and in-flight transfers do not. See [storage and
+recovery](STORAGE.md) before upgrading. Deploy the browser and API together:
+older clients that send a room password on each data lane must be refreshed.
+
+## Join a room
+
+1. Create a room with `POST /api/v1/box/rooms`. Keep the returned
+   `sender_token` private. The sender connects to `/signal` and sends a JSON
+   `join` with `role: "sender"`, `code` and `token`. This opens the lobby.
+   The `joined` response lists waiting receivers. Reconnecting the lobby
+   leaves existing pairs alone.
+2. Fetch `GET /api/v1/box/rooms/{code}`. A locked offer shows the file count
+   and total size but omits names, individual entries and the session label.
+   Post `{ "password": "…" }` to the same path with `/unlock` appended.
+   The response contains the manifest and a single-use `receiver_token`.
+   Use it within `receiver_token_ttl_ms`; it cannot outlive the room.
+   Use `expires_at - server_time` for the remaining lifetime, not the
+   device's wall clock.
+3. The receiver opens its own primary socket and sends `join` with `code`,
+   `role: "receiver"` and, for a locked offer, `receiverToken`. The server
+   returns a unique `peer` and a private `laneToken`. The lobby receives
+   `receiver-joined` with just the peer ID. The sender opens a **separate**
+   primary connection for that peer, adding `peer` to its lobby join fields.
+   The room supports up to eight receivers.
+4. Send an offer from the sender and an answer from the receiver. Both may
+   send ICE candidates. For WebSocket relay each side opens a data socket
+   with `type: "join-lane"`, `code`, `role`, `peer`, and `lane` (1–8).
+   The sender includes `token`; the receiver includes `laneToken`, never the
+   password. Wait for `lane-joined` and a positive receiver lane count in
+   `lane-ready` before sending data. The browser starts with one lane per
+   side. A direct-only room disallows both WebSocket and HTTP relay.
+
+A socket has eight seconds to join. A primary receiver heartbeat
+(`{ "type": "ping", "ts": 123 }`) renews its two-minute lane authorization.
+An unjoined health probe gets a single `pong` and closes. On rejection, handle
+the `error` reason and dispose the socket. Room closure ends both primary and
+data connections. Never put tokens or passwords in URLs.
+
+## File transfer v2
+
+The primary signaling socket accepts JSON control messages up to 64 KiB.
+Transfer messages have `type: "xfer"`. Send files in manifest order:
+
+* `start`: `version: 2`, zero-based index `i`, original `name`, `size`,
+  `chunkSize: 65524`, `chunks: ceil(size / 65524)` and optional MIME and
+  route metadata. A zero-byte file has no data frames.
+* Binary frames carry three little-endian uint32 values (magic `0x4b4f5a41`,
+  file index, zero-based sequence number) and exactly the corresponding
+  payload. The last part can be shorter. Control and data may arrive
+  out of order. Receivers validate the manifest, lengths and digest before
+  reporting success. `ack` reports cumulative bytes; `resend` requests
+  missing sequence numbers for one file.
+* `end`: sender sends `i`, `chunks` and `digest` (`sha256-v1:` followed by
+  64 lowercase hex characters). Receiver returns `done` with `i`, matching
+  `digest` and cumulative `bytes` only after verification. The server checks
+  the control sequence; it cannot verify bytes carried by WebRTC.
+* Sender sends `all-done`, receiver echoes `all-done`, then sender sends
+  `complete`. Each includes the exact file `count` and total `bytes`.
+  Repeated confirmations are safe. Receipt does not prove a user saved
+  the file to disk.
+
+The compatibility paths are deliberately separate: v1 `xfer` supports
+65,536-byte payloads with the same header; legacy `ctrl` wraps a `frame` and
+permits raw messages up to 256 KiB within the declared file size. The older
+primary receiver join accepts a password once. Do not mix formats in a pair.
+
+## HTTP relay and counters
+
+The public HTTP path is `/api/v1/box/stream/{code}/{index}`. A single GET
+receiver and POST/PUT sender own each slot. A second receiver gets 409
+instead of replacing a waiting user. Pass `x-koza-token` for uploads and
+`x-koza-password` for locked downloads. A successful upload means the
+server forwarded the exact length and flushed the download response.
+
+In `/api/v1/stats`, `transfer_stats.total_bytes_relayed` counts completed
+WebSocket binary writes including headers and retransmissions plus completed
+HTTP payloads; `total_frames_relayed` counts WebSocket binary writes only.
+These are best-effort lifetime totals checkpointed at pair closure, HTTP
+completion and clean shutdown. Room `bytes_relayed` persists across peer
+disconnects but resets on restart. The `since_start` breakdown separates
+attempts, failures, headers, payloads, per-lane queue peaks, HTTP bytes
+and receiver-reported progress. Progress counts the highest acknowledged
+prefix per pair and can include direct traffic. None of these counters
+measures saved files, TLS overhead or TURN traffic on a different server.
