@@ -79,6 +79,51 @@ test("one-shot upgrade preserves legacy payload and counters and cannot silently
   assert.throws(() => s.open(), /Missing koza.sqlite/);
 });
 
+test("legacy rule and destination damage never creates a partial database", (t) => {
+  const s = sandbox(t);
+  const rule = { when: [], then: { action: "block" } };
+  for (const change of [
+    { url: "not-an-absolute-destination" },
+    { password: { kind: "scrypt", salt: ["0123456789abcdef"], hash: "0".repeat(32) } },
+    { rules: [{ ...rule, when: [{ field: "param", op: "exists" }] }] },
+    { rules: [{ ...rule, when: [{ field: "visits", op: "gt", value: "invalid" }] }] },
+    { rules: [{ ...rule, then: { action: "notice" } }] },
+    { rules: [{ ...rule, then: { action: "redirect", url: "incomplete" } }] },
+  ]) {
+    const raw = JSON.stringify({ links: { teapot: { ...link(), ...change } }, rooms: {} });
+    fs.writeFileSync(s.file, raw);
+    assert.throws(() => s.open(), /Invalid link/);
+    assert.equal(fs.readFileSync(s.file, "utf8"), raw);
+    assert.deepEqual(fs.readdirSync(s.dir), ["koza.json"]);
+  }
+  const compatible = {
+    ...link(), url: "https://example.com/" + encodeURIComponent("чай".repeat(300)),
+    rules: [{ ...rule, when: [{ field: "random", op: "lt", value: "100" }] }],
+  };
+  fs.writeFileSync(s.file, JSON.stringify({ links: { teapot: compatible }, rooms: {} }));
+  const imported = s.open().getLink("teapot");
+  assert.equal(imported.url, compatible.url);
+  assert.deepEqual(imported.rules, compatible.rules);
+});
+
+test("an incomplete SQLite schema or invalid counters fail startup verification", (t) => {
+  for (const statement of [
+    "DROP TRIGGER link_counted",
+    "UPDATE links SET notices=-1",
+    "UPDATE links SET visits=2",
+    "UPDATE totals SET bytes_relayed=-1",
+  ]) {
+    const s = sandbox(t);
+    const a = s.open();
+    a.createLink(link());
+    a.close();
+    const db = new DatabaseSync(path.join(s.dir, "koza.sqlite"));
+    db.exec(statement);
+    db.close();
+    assert.throws(() => s.open(), /Missing counter trigger|Invalid stored link|Inconsistent storage totals/);
+  }
+});
+
 test("single writer, primary keys, counters, draining and reopening", (t) => {
   const s = sandbox(t);
   const a = s.open();

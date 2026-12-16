@@ -4,7 +4,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
-const { slugPattern, maxFilesPerRoom, fields, actions } = require("./contract.json");
+const { validateCondition } = require("./rules");
+const {
+  slugPattern, maxFilesPerRoom, maxRules, maxConditions, maxText, actions, bareSchemes, blockedSchemes,
+} = require("./contract.json");
 
 const VERSION = 1;
 const APP_ID = 0x4b4f5a41; // KOZA
@@ -12,8 +15,9 @@ const SLUG = new RegExp(slugPattern);
 const validCount = (n) => Number.isSafeInteger(n) && n >= 0;
 const validDate = (n) => validCount(n) && Number.isFinite(new Date(n).getTime());
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const validHash = (v) => v == null ||
-  (v.kind === "scrypt" && /^[a-f0-9]{16}$/i.test(v.salt) && /^[a-f0-9]{32}$/i.test(v.hash));
+const validHash = (v) => v == null || (record(v) && v.kind === "scrypt" &&
+  typeof v.salt === "string" && /^[a-f0-9]{16}$/i.test(v.salt) &&
+  typeof v.hash === "string" && /^[a-f0-9]{32}$/i.test(v.hash));
 
 class StorageError extends Error {
   constructor(cause) {
@@ -34,24 +38,46 @@ function fileInfo(file) {
   }
 }
 
+function validDestination(raw) {
+  // Persisted URLs are absolute. Do not repair one by prepending a scheme or
+  // impose the user-input limit again after Unicode percent encoding.
+  if (typeof raw !== "string" || /[\s\p{Cc}]/u.test(raw)) return false;
+  const url = URL.parse(raw);
+  return !!url && !url.username && !url.password && !blockedSchemes.includes(url.protocol) &&
+    (bareSchemes.includes(url.protocol.slice(0, -1)) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw));
+}
+
+function validCondition(c) {
+  // 2.3.1 rounded some valid fractional percentages to 0 or 100. Preserve
+  // those saved decisions, but creation now permits only 1–99.
+  if (c?.field === "random" && c.op === "lt" && (c.value === "0" || c.value === "100")) return true;
+  try {
+    const checked = validateCondition(c, "stored condition");
+    return checked.value === c.value && checked.key === c.key;
+  } catch {
+    return false;
+  }
+}
+
 function validRule(r) {
-  if (!Array.isArray(r?.when) || !actions.includes(r.then?.action)) return false;
+  if (!Array.isArray(r?.when) || r.when.length > maxConditions || !actions.includes(r.then?.action)) return false;
   if (r.then.action === "password" && (!r.then.password || !validHash(r.then.password))) return false;
-  if (r.then.action === "redirect" && typeof r.then.url !== "string") return false;
-  return r.when.every((c) => c && Object.hasOwn(fields, c.field) &&
-    fields[c.field].ops.includes(c.op) && (fields[c.field].kind === "none" ||
-    (c.field === "param" && c.op === "exists") || typeof c.value === "string"));
+  if (r.then.action === "redirect" && !validDestination(r.then.url)) return false;
+  if (r.then.action === "notice" && !r.then.text) return false;
+  if (r.then.text !== undefined && (typeof r.then.text !== "string" || r.then.text.length > maxText)) return false;
+  return r.when.every(validCondition);
 }
 
 function validLink(slug, l) {
-  return SLUG.test(slug) && l?.slug === slug && typeof l.url === "string" && l.url.length > 0 &&
+  return SLUG.test(slug) && l?.slug === slug && validDestination(l.url) &&
     validDate(l.createdAt) && validHash(l.password) && validCount(l.clicks) &&
-    (l.rules === undefined || (Array.isArray(l.rules) && l.rules.every(validRule)));
+    (l.rules === undefined || (Array.isArray(l.rules) && l.rules.length <= maxRules && l.rules.every(validRule)));
 }
 
 function validRoom(code, r) {
   return /^[A-Z0-9]{4,12}$/.test(code) && r?.code === code && validDate(r.createdAt) &&
     typeof r.senderToken === "string" && r.senderToken.length > 0 && validHash(r.password) &&
+    (r.transport === undefined || r.transport === "auto" || r.transport === "direct-only") &&
     Array.isArray(r.files) && r.files.length <= maxFilesPerRoom &&
     r.files.every((f) => typeof f?.name === "string" && validCount(f.size));
 }
@@ -172,12 +198,26 @@ function verify(db) {
   }
   const totals = db.prepare("SELECT * FROM totals WHERE id=1").get();
   const actual = db.prepare("SELECT count(*) n, coalesce(sum(clicks),0) c, coalesce(sum(visits),0) v FROM links").get();
-  if (!totals || totals.links !== actual.n || totals.clicks !== actual.c || totals.visits !== actual.v) {
+  if (!totals || !Object.values(totals).every(validCount) ||
+      totals.links !== actual.n || totals.clicks !== actual.c || totals.visits !== actual.v) {
     throw new Error("Inconsistent storage totals");
   }
-  for (const row of db.prepare(`SELECT ${COLUMNS} FROM links`).iterate()) {
-    if (!validLink(row.slug, decode(row))) throw new Error("Invalid stored link");
+  const triggers = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger'").all().map((r) => r.name));
+  for (const name of ["link_added", "link_removed", "link_counted", "room_opened"]) {
+    if (!triggers.has(name)) throw new Error("Missing counter trigger in koza.sqlite");
   }
+  for (const row of db.prepare(`SELECT ${COLUMNS} FROM links`).iterate()) {
+    if (!validCount(row.visits) || row.visits > row.clicks || !validCount(row.notices) ||
+        !validLink(row.slug, decode(row))) throw new Error("Invalid stored link");
+  }
+  // Validate all persisted rooms before issuing a write probe, too.
+  const rooms = Object.create(null);
+  for (const {code, document} of db.prepare("SELECT code, document FROM rooms").iterate()) {
+    const room = JSON.parse(document);
+    if (!validRoom(code, room)) throw new Error("Invalid stored room");
+    rooms[code] = room;
+  }
+  return rooms;
 }
 
 /**
@@ -208,14 +248,14 @@ function openStore(directory, Database = DatabaseSync) {
     if (db.prepare("PRAGMA locking_mode=EXCLUSIVE").get().locking_mode !== "exclusive") {
       throw new Error("Cannot secure single-instance storage lock");
     }
-    if (existing) verify(db);
+    let rooms = existing ? verify(db) : null;
     if (db.prepare("PRAGMA journal_mode=WAL").get().journal_mode !== "wal") {
       throw new Error("SQLite WAL mode unavailable");
     }
     db.exec("PRAGMA synchronous=FULL");
     if (legacy) {
       initialize(db, legacy);
-      verify(db);
+      rooms = verify(db);
     }
 
     // Exercise a real write before reporting ready, even on an existing DB.
@@ -224,12 +264,6 @@ function openStore(directory, Database = DatabaseSync) {
     db.exec("BEGIN IMMEDIATE; UPDATE totals SET links=links WHERE id=1; COMMIT");
     if (!initialized) fs.writeFileSync(marker, "koza.sqlite\n", { flag: "wx", mode: 0o600, flush: true });
 
-    const rooms = Object.create(null);
-    for (const {code, document} of db.prepare("SELECT code, document FROM rooms").iterate()) {
-      const room = JSON.parse(document);
-      if (!validRoom(code, room)) throw new Error("Invalid stored room");
-      rooms[code] = room;
-    }
     const sql = {
       insert: db.prepare(INSERT),
       link: db.prepare(`SELECT ${COLUMNS} FROM links WHERE slug=?`),

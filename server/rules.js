@@ -325,6 +325,7 @@ module.exports = {
   MAX_RULES,
   MAX_CONDITIONS,
   RuleError,
+  validateCondition,
   validateRules,
   firstMatch,
   needsGeo,
