@@ -118,3 +118,13 @@ with independent connected pairs, run `node --test server/bench/room-list.cjs`.
 It verifies complete cursor pages and online state and reports median and
 p95 response times. Treat the observed timings as local diagnostics, not
 an external or production throughput promise.
+
+Run `node --test server/bench/lanes.cjs` to measure the single-lane baseline
+and compare 1, 2, 4 and 6 lanes on isolated loopback instances. It reports
+primary and lane setup, time to first payload (from join and from dispatch),
+measured control RTT, SHA-verified goodput, duplicates, per-lane wire bytes
+and peak queues. The three-room case uses eight peers per room on a single
+source IP. The RTT sweep delays delivery at each endpoint (0/40/120 ms target
+peer RTT); it does not simulate physical NAT, TCP loss, or a bandwidth cap.
+It injects no retries and counts duplicate delivery, not TCP retransmits.
+Do not infer a production lane count or device capacity from these timings.
