@@ -20,6 +20,21 @@
    ───────────────────────────────────────────────────────────────────── */
 
 import { getSite } from "@/lib/site";
+import {
+  CHUNK_SIZE,
+  MAX_IN_FLIGHT,
+  chunkCountOf,
+  ContentDigest,
+  freezeManifest,
+  IncomingFile,
+  type FileMeta,
+  type FileSink,
+  type VerifiedFile,
+} from "./transfer-integrity";
+
+export { chunkCountOf };
+const CONFIRM_TIMEOUT_MS = 15_000;
+const CONFIRM_RETRY_MS = 1_000;
 
 const STUN_FALLBACK: RTCIceServer[] = [
   {
@@ -68,22 +83,18 @@ const PARALLEL_LANES = 6; // 6 parallel WebSocket data lanes
 /* One chunk size for every transport: chunk `seq` of a file always covers
    bytes [seq*CHUNK_SIZE, (seq+1)*CHUNK_SIZE), so a lost chunk can be re-read
    from the File and re-sent by sequence number alone. */
-const CHUNK_SIZE = 64 * 1024;
-const READ_BLOCK_SIZE = 4 * 1024 * 1024; // 4 MiB File slice read batch
+const READ_BLOCK_SIZE = 64 * CHUNK_SIZE;
 const DC_BUFFER_LOW = 512 * 1024;
 const DC_BUFFER_HIGH = 2 * 1024 * 1024;
 const LANE_BUFFER_HIGH = 2 * 1024 * 1024; // 2 MiB per individual WS lane
 const TOTAL_WS_BUFFER_HIGH = 10 * 1024 * 1024; // 10 MiB across all 6 WS lanes
-const MAX_IN_FLIGHT = 20 * 1024 * 1024; // 20 MiB end-to-end unacknowledged window
 const ACK_STEP = 512 * 1024; // Receiver acks every 512 KiB (plus a periodic flush)
 const ACK_FLUSH_MS = 250;
-const BLOB_COMPACT_BYTES = 16 * 1024 * 1024; // Compact received chunks into Blob every 16 MiB
 const NACK_IDLE_MS = 1200; // no new chunk for this long → ask for the gaps
 const NACK_REPEAT_MS = 1500;
 const NACK_MAX_SEQS = 256;
 const STALL_TIMEOUT_MS = 30_000; // sender gives up if the receiver is silent this long
 
-export const chunkCountOf = (size: number) => Math.ceil(size / CHUNK_SIZE);
 
 export type TransportMode = "p2p-udp" | "turbo-wss" | "connecting";
 
@@ -233,6 +244,7 @@ export interface SenderEvents {
   onProgress(queuedBytes: number): void;
   onFileQueued(index: number): void;
   onFileDone(index: number): void;
+  onConfirming?(): void;
   onAllDone(): void;
   onError(reason: string): void;
 }
@@ -255,9 +267,13 @@ export class BoxSender {
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private ackWaiters: Array<() => void> = [];
   private doneFiles = new Set<number>();
+  private digests = new Map<number, string>();
+  private confirming = false;
+  private confirmed = false;
+  private wakeFinal: (() => void) | null = null;
   private fileDoneWaiters = new Map<number, () => void>();
   private rrIdx = 0;
-  private files: File[] = [];
+  private files: readonly File[] = [];
   private lastPeerActivity = 0;
   private resendChain: Promise<void> = Promise.resolve();
 
@@ -684,23 +700,30 @@ export class BoxSender {
   }
 
   /* Stream all staged files across 6x Parallel Turbo-WSS lanes + Direct UDP */
-  async sendFiles(files: File[]): Promise<void> {
+  async sendFiles(files: readonly File[]): Promise<void> {
     if (this.sendingInProgress) return;
+    freezeManifest(files);
     this.sendingInProgress = true;
-    this.files = files;
+    this.files = Object.freeze([...files]);
     this.queued = 0;
     this.ackedBytes = 0;
     this.doneFiles.clear();
+    this.digests.clear();
+    this.confirming = false;
+    this.confirmed = false;
     this.lastPeerActivity = Date.now();
 
     try {
-      for (let i = 0; i < files.length; i++) {
+      for (let i = 0; i < this.files.length; i++) {
         if (this.disposed) throw new Error("transfer cancelled");
-        const file = files[i];
+        const file = this.files[i];
+        const hash = new ContentDigest();
         const totalChunks = chunkCountOf(file.size);
 
         this.sendControl({
           kind: "start",
+          version: 2,
+          chunkSize: CHUNK_SIZE,
           i,
           name: file.name,
           size: file.size,
@@ -716,6 +739,8 @@ export class BoxSender {
           if (this.disposed) throw new Error("transfer cancelled");
           const blockEnd = Math.min(file.size, offset + READ_BLOCK_SIZE);
           const blockBuf = await file.slice(offset, blockEnd).arrayBuffer();
+          if (blockBuf.byteLength !== blockEnd - offset) throw new Error("The source file changed.");
+          hash.update(blockBuf);
 
           let blockOffset = 0;
           while (blockOffset < blockBuf.byteLength) {
@@ -730,7 +755,11 @@ export class BoxSender {
         }
 
         /* tell the receiver how many chunks to expect so it can ask for gaps */
-        this.sendControl({ kind: "end", i, chunks: totalChunks });
+        const digest = hash.finish();
+        this.digests.set(i, digest);
+        const end = { kind: "end", i, chunks: totalChunks, digest };
+        this.sendControl(end);
+        let lastEndAt = Date.now();
 
         /* Wait for the receiver to confirm the file is complete. No fake
            "done" on timeout — if the receiver goes silent, the transfer fails
@@ -738,6 +767,10 @@ export class BoxSender {
         while (!this.doneFiles.has(i)) {
           if (this.disposed) throw new Error("transfer cancelled");
           this.assertPeerAlive();
+          if (Date.now() - lastEndAt >= CONFIRM_RETRY_MS) {
+            this.sendControl(end);
+            lastEndAt = Date.now();
+          }
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, 250);
             this.fileDoneWaiters.set(i, () => {
@@ -749,13 +782,43 @@ export class BoxSender {
         this.fileDoneWaiters.delete(i);
       }
 
-      if (!this.disposed) this.sendControl({ kind: "all-done" });
+      this.confirming = true;
+      this.ev.onConfirming?.();
+      const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+      while (!this.confirmed) {
+        if (this.disposed) throw new Error("transfer cancelled");
+        if (Date.now() >= deadline) throw new Error("Final confirmation timed out.");
+        this.sendControl({ kind: "all-done", count: this.files.length, bytes: this.queued });
+        if (this.confirmed) break;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, CONFIRM_RETRY_MS);
+          this.wakeFinal = () => { clearTimeout(timer); resolve(); };
+        });
+        this.wakeFinal = null;
+      }
     } finally {
       this.sendingInProgress = false;
     }
   }
 
   handleReceiverAck(msg: Record<string, unknown>): void {
+    if (this.disposed) return;
+    if (msg.kind === "all-done") {
+      if (!this.confirming || msg.count !== this.files.length || msg.bytes !== this.queued ||
+          this.doneFiles.size !== this.files.length) return;
+      this.sendControl({ kind: "complete", count: this.files.length, bytes: this.queued });
+      if (!this.confirmed) {
+        this.confirmed = true;
+        this.wakeFinal?.();
+        this.ev.onAllDone();
+      }
+      return;
+    }
+    if (msg.kind === "done" && (msg.i !== this.doneFiles.size || msg.bytes !== this.queued ||
+        typeof msg.digest !== "string" || msg.digest !== this.digests.get(this.doneFiles.size))) return;
+    if (msg.kind !== "ack" && msg.kind !== "resend" && msg.kind !== "done") return;
+    if (typeof msg.bytes !== "number" || !Number.isSafeInteger(msg.bytes) ||
+        msg.bytes < 0 || msg.bytes > this.queued) return;
     this.lastPeerActivity = Date.now();
     const kind = msg.kind as string;
     if (typeof msg.bytes === "number" && msg.bytes > this.ackedBytes) {
@@ -780,8 +843,6 @@ export class BoxSender {
       }
       const waiters = this.ackWaiters.splice(0, this.ackWaiters.length);
       for (const w of waiters) w();
-    } else if (kind === "all-done") {
-      this.ev.onAllDone();
     }
   }
 
@@ -796,6 +857,9 @@ export class BoxSender {
     for (const w of waiters) w();
     for (const fw of this.fileDoneWaiters.values()) fw();
     this.fileDoneWaiters.clear();
+    this.wakeFinal?.();
+    this.wakeFinal = null;
+    this.files = [];
     this.teardownPc();
     this.closeLanes();
     try {
@@ -862,36 +926,17 @@ export class BoxLobby {
 
 /* ── receiver ──────────────────────────────────────────────────────── */
 
-export interface IncomingFile {
-  name: string;
-  size: number;
-  type: string;
-  metaReady: boolean;
-  /** total chunks, known from `start` (or `end`) */
-  expected: number;
-  endSeen: boolean;
-  blobParts: Blob[];
-  orderedChunks: ArrayBuffer[];
-  orderedBytes: number;
-  /** out-of-order chunks waiting for the gap before them */
-  chunksMap: Map<number, ArrayBuffer>;
-  nextSeq: number;
-  maxSeq: number;
-  /** unique payload bytes (duplicates are never counted) */
-  received: number;
-  lastChunkAt: number;
-  lastNackAt: number;
-  finalized: boolean;
-}
-
 export interface ReceiverEvents {
+  manifest: readonly FileMeta[];
+  /** A destination explicitly selected before the connection is opened. */
+  sink?: FileSink;
   onJoined(): void;
   onPeerLeft(): void;
-  /** the sender's transport mode — both sides always show the same one */
   onChannelOpen(mode?: TransportMode): void;
   onFileStart(index: number, meta: { name: string; size: number; type: string }): void;
   onProgress(index: number, bytes: number): void;
-  onFileDone(index: number, file: { name: string; size: number; type: string; blob: Blob }): void;
+  onFileDone(index: number, file: VerifiedFile): void;
+  onConfirming?(): void;
   onAllDone(): void;
   onError(reason: string): void;
 }
@@ -905,7 +950,11 @@ export class BoxReceiver {
   private password = "";
   private disposed = false;
   private incoming = new Map<number, IncomingFile>();
-  private finalizedFiles = new Set<number>();
+  private manifest: readonly FileMeta[];
+  private finalizedFiles = new Map<number, string>();
+  private confirmationStarted = 0;
+  private lastConfirmation = 0;
+  private complete = false;
   private totalReceived = 0;
   private lastTotalAcked = 0;
   private lastAckAt = 0;
@@ -914,7 +963,10 @@ export class BoxReceiver {
   private peer = "";
   private watchdog: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private ev: ReceiverEvents) {}
+  constructor(private ev: ReceiverEvents) {
+    this.manifest = freezeManifest(ev.manifest);
+    if (ev.sink && this.manifest.length !== 1) throw new Error("Choose one file to write directly.");
+  }
 
   get transportMode(): TransportMode {
     return this.mode;
@@ -993,29 +1045,21 @@ export class BoxReceiver {
   }
 
   private getOrCreateEntry(index: number): IncomingFile {
+    if (index !== this.finalizedFiles.size || !this.manifest[index]) {
+      throw new Error("File not in the agreed transfer order.");
+    }
     let entry = this.incoming.get(index);
     if (!entry) {
-      entry = {
-        name: `file-${index}`,
-        size: 0,
-        type: "application/octet-stream",
-        metaReady: false,
-        expected: -1,
-        endSeen: false,
-        blobParts: [],
-        orderedChunks: [],
-        orderedBytes: 0,
-        chunksMap: new Map(),
-        nextSeq: 0,
-        maxSeq: -1,
-        received: 0,
-        lastChunkAt: Date.now(),
-        lastNackAt: 0,
-        finalized: false,
-      };
+      entry = new IncomingFile(this.manifest[index], this.ev.sink);
       this.incoming.set(index, entry);
     }
     return entry;
+  }
+
+  private fail(error: unknown): void {
+    if (this.disposed || this.complete) return;
+    this.dispose();
+    this.ev.onError(error instanceof Error ? error.message : "The file transfer failed.");
   }
 
   private async onSignal(msg: Record<string, unknown>): Promise<void> {
@@ -1156,93 +1200,88 @@ export class BoxReceiver {
   }
 
   private onControlFrame(msg: Record<string, unknown>): void {
-    const kind = msg.kind as string;
-    if (kind === "mode") {
-      this.setMode(msg.mode);
-    } else if (kind === "start") {
-      const i = Number(msg.i ?? 0);
-      if (this.finalizedFiles.has(i)) return;
-      this.setMode(msg.transport);
-      const meta = {
-        name: String(msg.name ?? `file-${i}`),
-        size: Number(msg.size ?? 0),
-        type: String(msg.mimeType ?? msg.fileType ?? "application/octet-stream"),
-      };
-      const cur = this.getOrCreateEntry(i);
-      cur.name = meta.name;
-      cur.size = meta.size;
-      cur.type = meta.type;
-      cur.expected = chunkCountOf(meta.size);
-      cur.metaReady = true;
-
-      this.ev.onFileStart(i, meta);
-      if (cur.received > 0) this.ev.onProgress(i, cur.received);
-      this.maybeFinalize(i, cur);
-    } else if (kind === "end") {
-      const i = Number(msg.i ?? 0);
-      if (this.finalizedFiles.has(i)) {
-        /* we already have it — the sender may have missed our `done` */
-        this.sendAck({ kind: "done", i, bytes: this.totalReceived });
-        return;
+    if (this.disposed || this.complete) return;
+    try {
+      if (msg.kind === "mode") {
+        this.setMode(msg.mode);
+      } else if (msg.kind === "start" || msg.kind === "end") {
+        if (typeof msg.i !== "number" || !Number.isSafeInteger(msg.i)) throw new Error("Invalid file index.");
+        const i = msg.i;
+        const prior = this.finalizedFiles.get(i);
+        if (prior) {
+          if (msg.kind === "end" && msg.digest === prior) {
+            this.sendAck({ kind: "done", i, digest: prior, bytes: this.totalReceived });
+          }
+          return;
+        }
+        const cur = this.getOrCreateEntry(i);
+        if (msg.kind === "start") {
+          const first = !cur.metaReady;
+          cur.start(msg);
+          if (first) {
+            this.setMode(msg.transport);
+            this.ev.onFileStart(i, { name: cur.name, size: cur.size, type: cur.type });
+          }
+        } else {
+          cur.end(msg);
+        }
+        this.drain(i, cur);
+      } else if (msg.kind === "all-done" || msg.kind === "complete") {
+        if (this.finalizedFiles.size !== this.manifest.length || msg.count !== this.manifest.length ||
+            msg.bytes !== this.totalReceived) throw new Error("Transfer ended before every file was verified.");
+        if (msg.kind === "all-done") {
+          this.confirmReceipt();
+        } else if (this.confirmationStarted && this.lastConfirmation) {
+          this.complete = true;
+          this.ev.onAllDone();
+        }
       }
-      const cur = this.getOrCreateEntry(i);
-      cur.endSeen = true;
-      if (typeof msg.chunks === "number") cur.expected = msg.chunks;
-      if (!this.maybeFinalize(i, cur)) this.requestMissing(i, cur, true);
-    } else if (kind === "all-done") {
-      this.flushAck(true);
-      this.sendAck({ kind: "all-done", bytes: this.totalReceived });
-      this.ev.onAllDone();
+    } catch (error) {
+      this.fail(error);
     }
+  }
+
+  private confirmReceipt(): void {
+    this.lastConfirmation = Date.now();
+    this.sendAck({ kind: "all-done", count: this.manifest.length, bytes: this.totalReceived });
   }
 
   private onBinaryChunk(buf: ArrayBuffer): void {
-    if (this.disposed || buf.byteLength < HEADER_BYTES) return;
-    const view = new DataView(buf);
-    if (view.getUint32(0, true) !== HEADER_MAGIC) return;
-    const fileIndex = view.getUint32(4, true);
-    const seq = view.getUint32(8, true);
-    if (this.finalizedFiles.has(fileIndex)) return;
-
-    const cur = this.getOrCreateEntry(fileIndex);
-    /* duplicates arrive when a chunk is re-sent or travels two paths — drop
-       them, otherwise byte counts inflate and a file "completes" with holes */
-    if (seq < cur.nextSeq || cur.chunksMap.has(seq)) return;
-
-    const payload = buf.slice(HEADER_BYTES);
-    cur.chunksMap.set(seq, payload);
-    if (seq > cur.maxSeq) cur.maxSeq = seq;
-    cur.lastChunkAt = Date.now();
-
-    /* drain contiguous chunks into the ordered buffer */
-    while (cur.chunksMap.has(cur.nextSeq)) {
-      const part = cur.chunksMap.get(cur.nextSeq)!;
-      cur.chunksMap.delete(cur.nextSeq);
-      cur.orderedChunks.push(part);
-      cur.orderedBytes += part.byteLength;
-      cur.nextSeq += 1;
-      if (cur.orderedBytes >= BLOB_COMPACT_BYTES) {
-        cur.blobParts.push(new Blob(cur.orderedChunks));
-        cur.orderedChunks = [];
-        cur.orderedBytes = 0;
+    if (this.disposed || this.complete) return;
+    try {
+      if (buf.byteLength < HEADER_BYTES || buf.byteLength > HEADER_BYTES + CHUNK_SIZE) {
+        throw new Error("Unexpected file block length.");
       }
-    }
-
-    cur.received += payload.byteLength;
-    this.totalReceived += payload.byteLength;
-    this.ev.onProgress(fileIndex, cur.received);
-
-    if (!this.maybeFinalize(fileIndex, cur) && this.totalReceived - this.lastTotalAcked >= ACK_STEP) {
-      this.flushAck();
+      const view = new DataView(buf);
+      if (view.getUint32(0, true) !== HEADER_MAGIC) throw new Error("Invalid file block header.");
+      const fileIndex = view.getUint32(4, true);
+      const seq = view.getUint32(8, true);
+      if (this.finalizedFiles.has(fileIndex)) return;
+      const cur = this.getOrCreateEntry(fileIndex);
+      cur.enqueue(seq, buf.slice(HEADER_BYTES));
+      this.drain(fileIndex, cur);
+    } catch (error) {
+      this.fail(error);
     }
   }
 
-  /* complete = every chunk 0..expected-1 arrived in order */
-  private maybeFinalize(i: number, cur: IncomingFile): boolean {
-    if (!cur.metaReady || cur.finalized) return false;
-    if (cur.size > 0 && cur.nextSeq < cur.expected) return false;
-    this.finalizeFile(i, cur);
-    return true;
+  private drain(i: number, cur: IncomingFile): void {
+    void cur.drain((delta) => {
+      this.totalReceived += delta;
+      this.ev.onProgress(i, cur.received);
+      if (this.totalReceived - this.lastTotalAcked >= ACK_STEP) this.flushAck();
+    }).then((file) => {
+      if (this.disposed || !file) return;
+      this.finalizedFiles.set(i, file.digest);
+      this.incoming.delete(i);
+      this.flushAck(true);
+      this.sendAck({ kind: "done", i, digest: file.digest, bytes: this.totalReceived });
+      this.ev.onFileDone(i, file);
+      if (this.finalizedFiles.size === this.manifest.length) {
+        this.confirmationStarted = Date.now();
+        this.ev.onConfirming?.();
+      }
+    }).catch((error: unknown) => this.fail(error));
   }
 
   /* Ask the sender for chunks we know are missing: everything below the highest
@@ -1261,8 +1300,16 @@ export class BoxReceiver {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.complete) return;
     const now = Date.now();
+    if (this.confirmationStarted) {
+      if (now - this.confirmationStarted >= CONFIRM_TIMEOUT_MS) {
+        this.fail(new Error("Files verified, but final confirmation timed out."));
+      } else if (this.lastConfirmation && now - this.lastConfirmation >= CONFIRM_RETRY_MS) {
+        this.confirmReceipt();
+      }
+      return;
+    }
     if (now - this.lastAckAt >= ACK_FLUSH_MS) this.flushAck();
     /* heartbeat, so the sender can tell a slow link from a vanished receiver */
     if (now - this.lastAckAt >= 2000 && this.incoming.size > 0) this.flushAck(true);
@@ -1271,22 +1318,6 @@ export class BoxReceiver {
       const idle = now - cur.lastChunkAt >= NACK_IDLE_MS;
       if (cur.endSeen || (idle && cur.maxSeq >= cur.nextSeq)) this.requestMissing(i, cur);
     }
-  }
-
-  private finalizeFile(i: number, cur: IncomingFile): void {
-    cur.finalized = true;
-    this.finalizedFiles.add(i);
-    if (cur.orderedChunks.length > 0) {
-      cur.blobParts.push(new Blob(cur.orderedChunks));
-      cur.orderedChunks = [];
-      cur.orderedBytes = 0;
-    }
-    const blob = new Blob(cur.blobParts, { type: cur.type || "application/octet-stream" });
-    cur.blobParts = [];
-    this.incoming.delete(i);
-    this.flushAck(true);
-    this.sendAck({ kind: "done", i, bytes: this.totalReceived });
-    this.ev.onFileDone(i, { name: cur.name, size: cur.size, type: cur.type, blob });
   }
 
   private teardownPc(): void {
@@ -1301,7 +1332,13 @@ export class BoxReceiver {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    if (this.ev.sink && !this.incoming.size && !this.finalizedFiles.size) {
+      void this.ev.sink.abort().catch(() => { /* writer already closed */ });
+    }
+    for (const entry of this.incoming.values()) entry.abort();
+    this.incoming.clear();
     if (this.watchdog) clearInterval(this.watchdog);
     this.watchdog = null;
     this.teardownPc();
