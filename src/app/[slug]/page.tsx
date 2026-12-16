@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { isWebUrl } from "@/components/koza/lib";
 import { LinkGate, type LinkDecision } from "@/components/koza/LinkGate";
 import { API_URL } from "@/lib/backend";
 import { getSite } from "@/lib/site";
@@ -31,7 +32,7 @@ export default async function SlugPage({ params, searchParams }: Props) {
   const cleanSlug = slug.trim().toLowerCase();
   const sp = await searchParams;
   const query = new URLSearchParams(
-    Object.entries(sp).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, x]) : v ? [[k, v]] : [])),
+    Object.entries(sp).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, x]) : v !== undefined ? [[k, v]] : [])),
   ).toString();
 
   const h = await headers();
@@ -42,23 +43,27 @@ export default async function SlugPage({ params, searchParams }: Props) {
   }
   const referrer = h.get("referer") || "";
 
-  let initial: LinkDecision | "missing" | undefined;
+  const visitId = crypto.randomUUID();
+  let initial: LinkDecision;
   try {
     const res = await fetch(`${API_URL}/api/v1/links/${encodeURIComponent(cleanSlug)}/resolve`, {
       method: "POST",
       headers: fwd,
-      body: JSON.stringify({ query, referrer }),
+      body: JSON.stringify({ query, referrer, visitId }),
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
-    if (res.status === 404) initial = "missing";
+    if (res.status === 404) initial = { type: "missing" };
     else if (res.ok) initial = ((await res.json()) as { decision: LinkDecision }).decision;
-  } catch {
-    /* api momentarily busy — LinkGate asks again from the browser */
+    else initial = { type: "unavailable", status: res.status, retryAfter: Number(res.headers.get("retry-after")) || undefined };
+  } catch (error) {
+    initial = { type: "unavailable", status: error instanceof Error && error.name === "TimeoutError" ? 408 : 503 };
   }
 
-  /* the common case: no gate at all → straight server-side redirect */
-  if (initial && initial !== "missing" && initial.type === "redirect") redirect(initial.url);
+  // notFound/redirect throw control-flow exceptions; keep them outside the network catch.
+  if (initial?.type === "missing") notFound();
+  if (initial?.type === "redirect" && isWebUrl(initial.url)) redirect(initial.url);
 
-  return <LinkGate slug={slug} initial={initial} query={query} referrer={referrer} />;
+  return <LinkGate slug={slug} initial={initial ?? { type: "unavailable", status: 502 }}
+    visitId={visitId} query={query} referrer={referrer} />;
 }
