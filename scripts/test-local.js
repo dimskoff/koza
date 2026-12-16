@@ -173,6 +173,7 @@ async function main() {
       }
       await run("scripts/e2e-links.js", browserEnv);
       await run("scripts/e2e-rules.js", browserEnv);
+      await run("scripts/e2e-link-state.js", browserEnv);
       await run("scripts/e2e-resilience.js", browserEnv);
       if (!tls) await run("scripts/e2e-box-ui.js", browserEnv);
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "relay" });
