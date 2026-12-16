@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash, randomBytes } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { launchBrowser, name: engine } = require("./test-playwright");
-const { testOrigin } = require("./test-support");
+const { testOrigin, wsOpen } = require("./test-support");
 const verifyRoute = require("./verify-route");
 
 async function main() {
@@ -82,6 +82,40 @@ async function main() {
     const { room_ttl_ms: ttl } = await policy.json();
     assert.ok(Number.isSafeInteger(ttl) && ttl > 0);
     await sender.getByTestId("box-lifetime").filter({ hasText: "after opening" }).waitFor();
+    if (mode === "direct" && !(await sender.evaluate(() => typeof globalThis.RTCPeerConnection === "function"))) {
+      // The Windows WebKit test port does not implement WebRTC. Verify it
+      // cannot create or receive a direct-only line, rather than faking ICE.
+      assert.equal(engine, "webkit", "This browser should implement WebRTC");
+      const direct = sender.getByTestId("box-direct-only");
+      await sender.getByText("This browser does not support WebRTC.", { exact: false }).waitFor();
+      assert.equal(await direct.isDisabled(), true);
+      const created = await fetch(api + "/api/v1/box/rooms", {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ files: [{ name: filename, size: payload.length }], transport: "direct-only" }),
+      });
+      assert.equal(created.status, 201);
+      const { room, sender_token: senderToken } = await created.json();
+      code = room.code;
+      token = senderToken;
+      const lobby = await wsOpen();
+      try {
+        lobby.send({ type: "join", role: "sender", code, token });
+        await lobby.recv((frame) => frame.type === "joined");
+        await receiver.goto(base + "/r/" + code);
+        await receiver.getByRole("alert").filter({ hasText: "This room requires a direct WebRTC connection." }).waitFor();
+        assert.equal(await receiver.getByTestId("box-receive").count(), 0);
+        const after = await stats();
+        assert.equal(after.payload, before.payload);
+        assert.equal(after.sockets, before.sockets + 1);
+        assert.deepEqual(errors, []);
+        assert.deepEqual([...external], []);
+        console.log("Browser PASS:", engine, "no WebRTC; UI explains direct-only refusal, no receiver or relay traffic");
+      } finally {
+        lobby.close();
+      }
+      return;
+    }
     await sender.getByTestId("box-password-toggle").click();
     await sender.getByTestId("box-password").fill(password);
     if (mode === "direct") await sender.getByTestId("box-direct-only").check();

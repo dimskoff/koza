@@ -157,6 +157,7 @@ export class ReceiverSession {
     if (this.view.stage !== "offer" || !access) return;
     const offer = access.room;
     if (offer.locked || offer.reserved || !offer.online || !offer.files.length) return;
+    if ((offer.directOnly || directOnly) && typeof RTCPeerConnection !== "function") return;
     if (offer.deadline <= Date.now()) return this.probe();
     if (access.tokenExpiresAt && Date.now() >= access.tokenExpiresAt) return this.probe();
 

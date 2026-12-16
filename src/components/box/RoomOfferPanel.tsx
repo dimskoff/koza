@@ -2,6 +2,7 @@
 "use client";
 
 import { useState } from "react";
+import { useHydrated } from "@/lib/use-hydrated";
 import { ArrowRight, KeyRound, Lock, RotateCcw, X } from "lucide-react";
 import { FileGlyph } from "./visuals";
 import { prettySize } from "./lib";
@@ -14,6 +15,8 @@ export function RoomOfferPanel({ session, view, offer }: {
   view: ReceiverView;
   offer: RoomOffer;
 }) {
+  const hydrated = useHydrated();
+  const canDirect = hydrated && typeof RTCPeerConnection === "function";
   const [password, setPassword] = useState("");
   const [directOnly, setDirectOnly] = useState(offer.directOnly);
   const single = offer.files.length === 1;
@@ -43,7 +46,11 @@ export function RoomOfferPanel({ session, view, offer }: {
           ))}
         </ul>
       )}
-      {offer.reserved || !offer.online ? (
+      {offer.directOnly && hydrated && !canDirect ? (
+        <p role="alert" className="text-sm text-[var(--kz-ash)]">
+          This room requires a direct WebRTC connection. Open it in a browser with WebRTC support. No file data was relayed.
+        </p>
+      ) : offer.reserved || !offer.online ? (
         <div className="space-y-3">
           <p role="status" className="text-sm text-[var(--kz-ash)]">
             {offer.reserved ? "No files have been offered in this room."
@@ -81,12 +88,14 @@ export function RoomOfferPanel({ session, view, offer }: {
       ) : (
         <>
           <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
-            <input type="checkbox" checked={directOnly} disabled={offer.directOnly} data-testid="box-direct-only"
+            <input type="checkbox" checked={directOnly} disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
+              aria-describedby="box-receiver-transport-note"
               onChange={(e) => setDirectOnly(e.target.checked)} />
             Direct connections only
           </label>
-          <p className="text-xs leading-relaxed text-[var(--kz-ash)]">
-            {directOnly ? "No relay for file data. The transfer will stop if no direct route is available."
+          <p id="box-receiver-transport-note" className="text-xs leading-relaxed text-[var(--kz-ash)]">
+            {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
+              : directOnly ? "No relay for file data. The transfer will stop if no direct route is available."
               : "By receiving you allow a relay to carry file data while a direct route is unavailable."}
           </p>
           {single && (

@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, Check, Copy, KeyRound, Plus, QrCode, RotateCcw, Timer, X, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
+import { useHydrated } from "@/lib/use-hydrated";
 import { QrDialog } from "../koza/QrCode";
 import { useTransferGuard } from "../transition";
 import { FileGlyph, FingerprintHover, PeerSpin, ScanSweep } from "./visuals";
@@ -71,6 +72,8 @@ function OpenLine({ creating, invalidPassword, onOpen }: {
 }
 
 export function TransferCard() {
+  const hydrated = useHydrated();
+  const canDirect = hydrated && typeof RTCPeerConnection === "function";
   const [staged, setStaged] = useState<StagedItem[]>([]);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -406,12 +409,14 @@ export function TransferCard() {
                 </div>
               )}
               <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
-                <input type="checkbox" checked={directOnly} data-testid="box-direct-only"
+                <input type="checkbox" checked={directOnly} disabled={!canDirect} data-testid="box-direct-only"
+                  aria-describedby="box-sender-transport-note"
                   onChange={(e) => { changed(); setDirectOnly(e.target.checked); }} />
                 Direct connections only
               </label>
-              <p className="text-xs leading-relaxed text-[var(--kz-ash)]">
-                {directOnly
+              <p id="box-sender-transport-note" className="text-xs leading-relaxed text-[var(--kz-ash)]">
+                {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
+                  : directOnly
                   ? "File data will not use relays. If a direct connection is unavailable, the transfer will stop."
                   : "By opening this line you allow file data to pass through a relay while a direct connection is unavailable."}
                 {" "}The service receives file names and sizes to create the offer.
