@@ -33,6 +33,11 @@ services:
     environment:
       <<: *koza-env
       KOZA_API_URL: http://koza-api:8787
+      KOZA_API_PORT: ${KOZA_API_PORT:-8787}
+      KOZA_SIGNAL_URL: ${KOZA_SIGNAL_URL:-}
+      KOZA_LOCAL_ICE_ONLY: ${KOZA_LOCAL_ICE_ONLY:-0}
+      KOZA_STUN_URLS: ${KOZA_STUN_URLS-stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      KOZA_EXTERNAL_ASSETS: ${KOZA_EXTERNAL_ASSETS:-0}
       KOZA_REPO_URL: ${KOZA_REPO_URL:-}
     depends_on:
       api:
@@ -60,7 +65,8 @@ services:
       <<: *koza-env
       KOZA_ADMIN_KEY: ${KOZA_ADMIN_KEY:?set KOZA_ADMIN_KEY}
       # Traefik appends exactly one X-Forwarded-For hop
-      KOZA_TRUST_PROXY: "1"
+      KOZA_TRUST_PROXY: ${KOZA_TRUST_PROXY:-1}
+      KOZA_CORS_ORIGINS: ${KOZA_CORS_ORIGINS:-}
       KOZA_BLOCKED_DOMAINS: ${KOZA_BLOCKED_DOMAINS:-}
       KOZA_SAFE_BROWSING_KEY: ${KOZA_SAFE_BROWSING_KEY:-}
       KOZA_PROXYCHECK_KEY: ${KOZA_PROXYCHECK_KEY:-}
@@ -84,16 +90,15 @@ services:
 
   coturn:
     image: coturn/coturn:alpine
+    profiles: ["turn"]
     restart: unless-stopped
     network_mode: host
+    tmpfs: [/tmp]
     volumes:
       - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
-    # secret is written into a private config at start, so it never appears in
-    # the process list (`ps`) as a command-line argument
-    entrypoint:
-      - sh
-      - -c
-      - 'umask 077 && { cat /etc/coturn/turnserver.conf; printf "static-auth-secret=%s\nrealm=%s\n" "$$KOZA_TURN_SECRET" "$$KOZA_TURN_REALM"; } > /tmp/turnserver.conf && exec turnserver -c /tmp/turnserver.conf'
+      - ./coturn/start.sh:/etc/coturn/start-koza.sh:ro
+    entrypoint: ["sh", "/etc/coturn/start-koza.sh"]
     environment:
-      KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:?set KOZA_TURN_SECRET}
+      KOZA_TURN_EXTERNAL_IP: ${KOZA_TURN_EXTERNAL_IP:-}
+      KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
       KOZA_TURN_REALM: ${KOZA_HOST}

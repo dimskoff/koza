@@ -2,7 +2,7 @@
 #
 # 1. point the DNS A records of KOZA_HOST and KOZA_BOX_HOST at this server
 # 2. set them in .env
-# 3. docker compose --profile proxy up -d --build
+# 3. docker compose -f docker-compose.yml --profile proxy up -d --build
 
 {$KOZA_HOST}, {$KOZA_BOX_HOST} {
 	encode zstd gzip

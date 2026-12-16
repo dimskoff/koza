@@ -5,9 +5,9 @@ WORKDIR /app
 RUN addgroup -S koza && adduser -S koza -G koza
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
-COPY server.js rules.js geo.js ./
+COPY *.js contract.json ./
 
 ENV PORT=8787 \
     KOZA_DATA_DIR=/data \

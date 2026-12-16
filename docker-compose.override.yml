@@ -1,0 +1,8 @@
+# Implicit local development override. Production uses -f docker-compose.yml.
+services:
+  web:
+    ports:
+      - "127.0.0.1:${KOZA_WEB_PORT:-3000}:3000"
+  api:
+    ports:
+      - "127.0.0.1:${KOZA_API_PORT:-8787}:8787"
