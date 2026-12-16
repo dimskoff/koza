@@ -27,9 +27,9 @@ import { Kbd } from "@/components/ui/kbd";
 import { QrDialog } from "./QrCode";
 import { copyText } from "@/lib/clipboard";
 import contract from "../../../server/contract.json";
+import { RuleError, validateLink } from "../../../server/link-contract";
 import {
   type KozaLink,
-  normalizeUrl,
   saveLink,
   shortUrlOf,
   slugError,
@@ -71,13 +71,6 @@ export function Shortener() {
 
   const shorten = useCallback(async () => {
     if (phase !== "idle" || submitting.current || document.querySelector("dialog[open]")) return;
-    const normalized = normalizeUrl(destination);
-    if (!normalized) {
-      toast.error("That doesn't look like a URL", {
-        description: "Try something like google.com",
-      });
-      return;
-    }
     if (slugTrimmed && baseError) {
       setAdvancedOpen(true);
       toast.error("Pick another name for the link");
@@ -89,6 +82,24 @@ export function Shortener() {
         ? "Choose either a link password or a password rule, not both."
         : `Enter at least ${contract.minPasswordLength} characters or remove password protection.`);
       setAdvancedOpen(true);
+      return;
+    }
+
+    // Validate the same payload the API receives. Send the original text,
+    // not its percent-encoded form: the input limit applies before encoding.
+    const input = {
+      url: destination.trim(),
+      ...(slugTrimmed ? { slug: slugTrimmed } : {}),
+      requirePassword: passwordOn,
+      ...(passwordOn ? { password: pw } : {}),
+      ...(rules.length ? { rules: toApiRules(rules) } : {}),
+    };
+    let normalized: string;
+    try {
+      normalized = validateLink(input).url;
+    } catch (error) {
+      if (!(error instanceof RuleError)) throw error;
+      toast.error("Check the link", { description: error.message });
       return;
     }
 
@@ -110,14 +121,7 @@ export function Shortener() {
       const r = await fetch("/api/v1/shorten", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          url: normalized,
-          ...(slugTrimmed ? { slug: slugTrimmed } : {}),
-          idempotencyKey: attempt.current,
-          requirePassword: passwordOn,
-          ...(passwordOn ? { password: pw } : {}),
-          ...(rules.length ? { rules: toApiRules(rules) } : {}),
-        }),
+        body: JSON.stringify({ ...input, idempotencyKey: attempt.current }),
         signal: AbortSignal.timeout(10_000),
       });
       data = await r.json().catch(() => null);

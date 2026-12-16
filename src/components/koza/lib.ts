@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /* shortener — client-side link store & validation */
-import contract from "../../../server/contract.json";
+import { normalizeUrl, slugError } from "../../../server/link-contract";
+export { normalizeUrl, slugError };
 export { shortUrlOf } from "@/lib/site";
 
 export interface KozaLink {
@@ -13,39 +14,8 @@ export interface KozaLink {
   createdAt: number;
 }
 
-const RESERVED_SLUGS = new Set(contract.reservedSlugs);
-const SLUG = new RegExp(contract.slugPattern);
-const BLOCKED_SCHEMES = new Set(contract.blockedSchemes);
-const BARE_SCHEME_RE = new RegExp(`^(${contract.bareSchemes.join("|")}):`, "i");
-const SCHEME_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-
-export function slugError(slug: string): string | null {
-  if (!slug) return null;
-  if (!SLUG.test(slug))
-    return "3–32 characters: a–z, 0–9, underscores and dashes";
-  if (RESERVED_SLUGS.has(slug)) return "This name is reserved";
-  return null;
-}
-
 export function isWebUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
-}
-
-export function normalizeUrl(raw: string): string | null {
-  let value = raw.trim();
-  if (!value || value.length > contract.maxUrlLength || /[\s\u0000-\u001f\u007f]/.test(value)) return null;
-  if (!SCHEME_URL_RE.test(value) && !BARE_SCHEME_RE.test(value)) value = `https://${value}`;
-  try {
-    const parsed = new URL(value);
-    if (BLOCKED_SCHEMES.has(parsed.protocol.toLowerCase())) return null;
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      if (!parsed.hostname.includes(".") && !parsed.hostname.startsWith("[")) return null;
-      return parsed.toString();
-    }
-    return value;
-  } catch {
-    return null;
-  }
 }
 
 /* "https://www.github.com/x" → "github.com"; "happ://add/abc" → "happ://add" */
@@ -87,7 +57,7 @@ function parseLinks(raw: string | null, legacy: boolean): KozaLink[] {
   for (const item of parsed) {
     if (!item || typeof item !== "object" || typeof item.slug !== "string" ||
       !item.slug || slugError(item.slug) || typeof item.url !== "string" ||
-      (item.url && !normalizeUrl(item.url)) ||
+      (item.url && !normalizeUrl(item.url, true)) ||
       !Number.isSafeInteger(item.clicks) || item.clicks < 0 ||
       !Number.isSafeInteger(item.createdAt) || item.createdAt <= 0 ||
       !Number.isFinite(new Date(item.createdAt).getTime()) ||

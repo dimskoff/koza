@@ -3,8 +3,8 @@
 
 const crypto = require("node:crypto");
 const contract = require("./contract.json");
-const { normalizeUrl, PolicyUnavailable } = require("./destination-policy");
-const { validateRules, RuleError } = require("./rules");
+const { PolicyUnavailable } = require("./destination-policy");
+const { validateLink, RuleError } = require("./link-contract");
 
 const SLUG = new RegExp(contract.slugPattern);
 const RESERVED = new Set(contract.reservedSlugs);
@@ -60,32 +60,14 @@ function createShortener({ policy, newSalt, hashPass, randomFrom, HttpError, now
   }
 
   async function create(store, body, signal) {
-    const url = normalizeUrl(body.url);
-    if (!url) throw new HttpError(400, "invalid url: try https://example.com");
-    if (body.slug !== undefined && typeof body.slug !== "string") throw new HttpError(400, "invalid slug");
-    const slug = (body.slug || "").trim().toLowerCase();
-    if (slug && !SLUG.test(slug)) throw new HttpError(400, "invalid slug: 3-32 letters, digits, underscores or dashes");
-    if (RESERVED.has(slug)) throw new HttpError(409, "this name is reserved");
-    if (body.requirePassword !== undefined && typeof body.requirePassword !== "boolean") {
-      throw new HttpError(400, "requirePassword must be boolean");
-    }
-    const password = typeof body.password === "string" ? body.password.trim() : "";
-    if ((body.requirePassword || body.password !== undefined) && password.length < contract.minPasswordLength) {
-      throw new HttpError(400, `password must be at least ${contract.minPasswordLength} characters`);
-    }
-    if (body.passwordHash !== undefined || (body.requirePassword === false && password)) {
-      throw new HttpError(400, "use one explicit password setting");
-    }
-    let rules;
+    let validated;
     try {
-      rules = await validateRules(body.rules, { normalizeUrl });
+      validated = validateLink(body);
     } catch (error) {
-      if (error instanceof RuleError) throw new HttpError(400, error.message);
+      if (error instanceof RuleError) throw new HttpError(error.status, error.message);
       throw error;
     }
-    if (password && rules.some((r) => r.then.action === "password")) {
-      throw new HttpError(400, "choose either a link password or a password rule, not both");
-    }
+    const { url, slug, password, rules } = validated;
 
     const request = requestIdentity(body.idempotencyKey, { url, slug, password, rules }, HttpError);
     const replay = () => {

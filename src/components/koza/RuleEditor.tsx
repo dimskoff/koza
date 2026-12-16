@@ -17,7 +17,7 @@ import {
   PRESETS,
   PROFILES,
   previewRule,
-  ruleError,
+  ruleIssue,
   type CondDraft,
   type FieldId,
   type RuleDraft,
@@ -90,7 +90,7 @@ function ConditionRow({
           placeholder="name"
           aria-label="Parameter name"
           spellCheck={false}
-          maxLength={64}
+          maxLength={contract.fields.param.maxKeyLength}
           className={`${inputCls} w-full sm:w-[90px]`}
         />
       )}
@@ -102,7 +102,7 @@ function ConditionRow({
         className="w-full sm:w-[138px]"
       />
       {showValue &&
-        (meta.kind === "select" ? (
+        (meta.kind === "enum" ? (
           <Select
             label="Value"
             value={c.value}
@@ -114,11 +114,11 @@ function ConditionRow({
           <input
             value={c.value}
             onChange={(e) => onChange({ ...c, value: e.target.value })}
-            type={meta.kind === "date" ? "datetime-local" : meta.kind === "number" || meta.kind === "percent" ? "number" : "text"}
+            type={meta.kind === "date" ? "datetime-local" : meta.kind === "int" || meta.kind === "percent" ? "number" : "text"}
             maxLength={contract.maxValue}
-            step={meta.kind === "number" || meta.kind === "percent" ? 1 : undefined}
-            min={meta.kind === "percent" ? 1 : meta.kind === "number" ? 0 : undefined}
-            max={meta.kind === "percent" ? 99 : meta.kind === "number" ? 1_000_000_000 : undefined}
+            step={meta.kind === "int" || meta.kind === "percent" ? 1 : undefined}
+            min={meta.min}
+            max={meta.max}
             placeholder={meta.placeholder}
             aria-label="Value"
             spellCheck={false}
@@ -314,8 +314,8 @@ export function RulesModal({ open, ...props }: RulesProps & { open: boolean }) {
 
 function RulesDraft({ rules: saved, onChange: apply, onClose, globalPassword }: RulesProps) {
   const [rules, onChange] = useState(saved);
-  const errors = rules.map((r, i) => ruleError(r, rules.slice(0, i), globalPassword));
-  const invalid = errors.findIndex(Boolean);
+  const issue = ruleIssue(rules, globalPassword);
+  const invalid = issue?.index ?? -1;
   const add = (r: RuleDraft) => onChange((prev) => (prev.length < MAX_RULES ? [...prev, r] : prev));
   const move = (i: number, dir: -1 | 1) =>
     onChange((prev) => {
@@ -396,7 +396,7 @@ function RulesDraft({ rules: saved, onChange: apply, onClose, globalPassword }: 
                           r={r}
                           index={i}
                           count={rules.length}
-                          error={errors[i]}
+                          error={issue?.index === i ? issue.message : null}
                           onChange={(nr) => onChange((prev) => prev.map((x) => (x.id === r.id ? nr : x)))}
                           onRemove={() => onChange((prev) => prev.filter((x) => x.id !== r.id))}
                           onMove={(dir) => move(i, dir)}

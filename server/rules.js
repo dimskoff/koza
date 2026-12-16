@@ -17,176 +17,13 @@
 
 const net = require("node:net");
 
-const {
-  maxRules: MAX_RULES,
-  maxConditions: MAX_CONDITIONS,
-  maxText: MAX_TEXT,
-  maxValue: MAX_VALUE,
-  fields: FIELDS,
-  actions: ACTIONS,
-  minPasswordLength,
-} = require("./contract.json");
+const { fields: FIELDS, actions: ACTIONS, maxRules: MAX_RULES, maxConditions: MAX_CONDITIONS } = require("./contract.json");
+const { RuleError, validateCondition, validateRules: parseRules, subnet, matchSample } = require("./link-contract");
 
-/* conditions that need an IP lookup (third-party API) */
-const GEO_FIELDS = new Set(["country", "vpn", "datacenter"]);
-
-class RuleError extends Error {}
-
-const clean = (v, max = MAX_VALUE) =>
-  String(v ?? "")
-    .replace(/\p{Cc}/gu, "")
-    .trim()
-    .slice(0, max);
-
-/* messages keep their line breaks (max 3 blank lines in a row) */
-const cleanText = (v, max = MAX_TEXT) =>
-  String(v ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\p{Cc}/gu, (ch) => ch === "\n" ? ch : "")
-    .replace(/\n{4,}/g, "\n\n\n")
-    .trim()
-    .slice(0, max);
-
-const list = (v) =>
-  clean(v)
-    .split(/[\s,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-function integer(value, low, high, where) {
-  const numeric = typeof value === "number" ||
-    (typeof value === "string" && /^\d+$/.test(value));
-  const n = numeric ? Number(value) : NaN;
-  if (!Number.isSafeInteger(n) || n < low || n > high) {
-    throw new RuleError(`${where}: enter a whole number between ${low} and ${high}`);
-  }
-  return n;
-}
-
-function subnet(item, where) {
-  const [addr, bits, extra] = item.split("/");
-  const family = net.isIP(addr);
-  if (!family || extra !== undefined) throw new RuleError(`${where}: invalid IP or subnet`);
-  return {
-    addr, type: family === 6 ? "ipv6" : "ipv4",
-    bits: bits === undefined ? undefined : integer(bits, 0, family === 6 ? 128 : 32, where),
-  };
-}
-
-function validateCondition(c, where) {
-  if (!c || typeof c !== "object" || Array.isArray(c)) throw new RuleError(`${where}: bad condition`);
-  const { field, op } = c;
-  const spec = typeof field === "string" && Object.hasOwn(FIELDS, field) ? FIELDS[field] : null;
-  if (!spec) throw new RuleError(`${where}: unknown field`);
-  if (!spec.ops.includes(op)) throw new RuleError(`${where}: invalid operator for ${field}`);
-  if (!["none", "int", "percent"].includes(spec.kind) && op !== "exists" &&
-      (typeof c.value !== "string" || c.value.length > MAX_VALUE)) {
-    throw new RuleError(`${where}: value must be text of at most ${MAX_VALUE} characters`);
-  }
-  const out = { field, op };
-
-  switch (spec.kind) {
-    case "none":
-      break;
-    case "codes": {
-      const codes = list(c.value).map((s) => s.toLowerCase());
-      if (!codes.length || codes.some((s) => !/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(s))) {
-        throw new RuleError(`${where}: use codes like RU, US, DE`);
-      }
-      out.value = codes.join(",");
-      break;
-    }
-    case "cidrs": {
-      const items = list(c.value);
-      if (!items.length || items.length > 50) throw new RuleError(`${where}: list 1–50 IPs or subnets`);
-      for (const item of items) subnet(item, where);
-      out.value = items.join(",");
-      break;
-    }
-    case "int":
-      out.value = String(integer(c.value, 0, 1e9, where));
-      break;
-    case "percent":
-      out.value = String(integer(c.value, 1, 99, where));
-      break;
-    case "enum": {
-      const v = clean(c.value).toLowerCase();
-      if (!spec.values.includes(v)) throw new RuleError(`${where}: pick one of ${spec.values.join(", ")}`);
-      out.value = v;
-      break;
-    }
-    case "param": {
-      const key = typeof c.key === "string" ? c.key.trim() : "";
-      if (!/^[\w.\-[\]]{1,64}$/.test(key)) throw new RuleError(`${where}: parameter name like "ref"`);
-      out.key = key;
-      if (op !== "exists") {
-        const v = clean(c.value);
-        if (!v) throw new RuleError(`${where}: parameter value is empty`);
-        out.value = v;
-      }
-      break;
-    }
-    case "text": {
-      const v = clean(c.value).toLowerCase();
-      if (!v) throw new RuleError(`${where}: text is empty`);
-      out.value = v;
-      break;
-    }
-    case "date": {
-      const t = Date.parse(clean(c.value));
-      if (!Number.isFinite(t)) throw new RuleError(`${where}: pick a date`);
-      out.value = new Date(t).toISOString();
-      break;
-    }
-  }
-  return out;
-}
-
-/* Validate shape first. The shortener checks all distinct destinations
- * together, then replaces each rule password with its salted hash. */
-async function validateRules(input, { normalizeUrl }) {
-  if (input === undefined) return [];
-  if (!Array.isArray(input)) throw new RuleError("rules must be a list");
-  if (input.length > MAX_RULES) throw new RuleError(`at most ${MAX_RULES} rules`);
-
-  const out = [];
-  for (let i = 0; i < input.length; i++) {
-    const r = input[i];
-    const where = `rule ${i + 1}`;
-    if (!r || typeof r !== "object" || Array.isArray(r)) throw new RuleError(`${where}: bad rule`);
-    if (!Array.isArray(r.when)) throw new RuleError(`${where}: when must be a list (use [] for always)`);
-    const when = r.when;
-    if (!when.length && i + 1 < input.length) throw new RuleError(`${where}: always must be the last rule`);
-    if (when.length > MAX_CONDITIONS) throw new RuleError(`${where}: at most ${MAX_CONDITIONS} conditions`);
-    const conditions = when.map((c, k) => validateCondition(c, `${where}, condition ${k + 1}`));
-
-    const t = r.then || {};
-    const action = t.action;
-    if (!ACTIONS.includes(action)) throw new RuleError(`${where}: choose what happens`);
-    const then = { action };
-    if ((action === "notice" || action === "block") && t.text !== undefined &&
-        (typeof t.text !== "string" || t.text.length > MAX_TEXT)) {
-      throw new RuleError(`${where}: text must be at most ${MAX_TEXT} characters`);
-    }
-    if (action === "redirect") {
-      const url = normalizeUrl(t.url);
-      if (!url) throw new RuleError(`${where}: redirect target is not a valid link`);
-      then.url = url;
-    } else if (action === "password") {
-      const pw = typeof t.password === "string" ? t.password.trim() : "";
-      if (pw.length < minPasswordLength) throw new RuleError(`${where}: password needs at least ${minPasswordLength} characters`);
-      then.password = pw;
-    } else if (action === "notice") {
-      const text = cleanText(t.text);
-      if (!text) throw new RuleError(`${where}: write the message to show`);
-      then.text = text;
-    } else if (action === "block") {
-      const text = cleanText(t.text);
-      if (text) then.text = text;
-    }
-    out.push({ when: conditions, then });
-  }
-  return out;
+// Keep the existing asynchronous server API for callers. No application
+// policy is injectable here: both surfaces must use the same schema.
+async function validateRules(input) {
+  return parseRules(input);
 }
 
 /* ── visitor context ─────────────────────────────────────────────────── */
@@ -263,20 +100,12 @@ async function conditionMatches(c, ctx) {
     case "ip_burst":
       return ctx.burst > Number(c.value);
     case "visits":
-      if (c.op === "gte") return ctx.clicks >= Number(c.value);
-      return c.op === "gt" ? ctx.clicks > Number(c.value) : ctx.clicks < Number(c.value);
-    case "param": {
-      const has = ctx.query.has(c.key);
-      const v = ctx.query.get(c.key) ?? "";
-      if (c.op === "exists") return has;
-      if (c.op === "contains") return has && v.toLowerCase().includes(c.value.toLowerCase());
-      return pos(has && v === c.value);
-    }
+    case "param":
+      return matchSample(c, ctx);
     case "device":
-    case "os": {
-      const observed = c.field === "device" ? deviceOf(ctx.ua) : osOf(ctx.ua);
-      return !!observed && pos(observed === c.value);
-    }
+      return matchSample(c, { device: deviceOf(ctx.ua) });
+    case "os":
+      return matchSample(c, { os: osOf(ctx.ua) });
     case "language": {
       const lang = primaryLang(ctx.lang);
       return !!lang && pos(c.value.split(",").some((code) => lang === code || lang.startsWith(`${code}-`)));
@@ -309,7 +138,7 @@ async function firstMatch(rules, ctx) {
   return -1;
 }
 
-const needsGeo = (rules) => rules.some((r) => r.when.some((c) => GEO_FIELDS.has(c.field)));
+const needsGeo = (rules) => rules.some((r) => r.when.some((c) => FIELDS[c.field]?.geo));
 
 /* what the public API may reveal about a rule (no targets, no hashes) */
 function publicRule(r) {
