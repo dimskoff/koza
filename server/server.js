@@ -21,6 +21,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const util = require("node:util");
 const { WebSocketServer } = require("ws");
+const { createLimits, createWorkQueue } = require("./limits");
 const linkRules = require("./rules");
 const { lookupIp } = require("./geo");
 
@@ -215,8 +216,10 @@ function randomFrom(alphabet, len) {
   return out;
 }
 
+const runHash = createWorkQueue({ busy: () => new HttpError(503, "password service busy - try again later") });
+
 async function hashPass(pw, salt) {
-  const derived = await scryptAsync(String(pw), String(salt), 16);
+  const derived = await runHash(() => scryptAsync(String(pw), String(salt), 16));
   return derived.toString("hex");
 }
 
@@ -388,10 +391,8 @@ function computeRoomFingerprint(code, files, createdAt) {
   return `${hex.slice(0, 4)}·${hex.slice(4, 8)}·${hex.slice(8, 12)}·${hex.slice(12, 16)}`;
 }
 
-/* ── rate limiter (in-memory sliding window per IP) ─────────────────── */
-const rateBuckets = new Map();
-
-const MAX_RATE_KEYS = 100_000;
+/* Fixed-window per-IP limits; the burst rule uses rolling seconds. */
+const limits = createLimits();
 
 /* The client IP. Proxies APPEND to X-Forwarded-For, so the trustworthy entry
  * is counted from the right: with TRUST_PROXY=1 it's the last one (written by
@@ -409,25 +410,13 @@ function clientIp(req) {
 }
 
 function allowRate(req, keyPrefix, maxReqs, windowMs) {
-  const key = `${keyPrefix}:${clientIp(req)}`;
-  const now = Date.now();
-  let entry = rateBuckets.get(key);
-  if (!entry || now > entry.resetAt) {
-    if (rateBuckets.size >= MAX_RATE_KEYS) rateBuckets.clear(); /* memory guard */
-    entry = { count: 1, resetAt: now + windowMs };
-    rateBuckets.set(key, entry);
-    return true;
-  }
-  entry.count += 1;
-  return entry.count <= maxReqs;
+  return limits.allow(keyPrefix + ":" + clientIp(req), maxReqs, windowMs);
 }
 
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of rateBuckets) {
-    if (now > v.resetAt) rateBuckets.delete(k);
-  }
-}, 60_000).unref();
+function sweepLimits() {
+  if (limits.sweep()) setImmediate(sweepLimits).unref();
+}
+const limitTimer = setInterval(sweepLimits, 15_000).unref();
 
 /* ── http helpers ───────────────────────────────────────────────────── */
 /* Public origins come from config only — never from request headers, so a
@@ -652,23 +641,11 @@ function publicLink(l, origin, includeProtectedUrl = false) {
 
 /* ── link rules: who goes where ─────────────────────────────────────── */
 
-/* hits per (link, IP) in the last minute — in memory only, for "IP burst" */
-const burstHits = new Map(); // `${slug}|${ip}` → number[] (timestamps)
-
 function bumpBurst(slug, ip) {
-  const key = `${slug}|${ip}`;
-  const now = Date.now();
-  const arr = (burstHits.get(key) || []).filter((t) => now - t < 60_000);
-  arr.push(now);
-  if (burstHits.size > 100_000) burstHits.clear();
-  burstHits.set(key, arr);
-  return arr.length;
+  const hits = limits.hit(slug + "|" + ip);
+  if (hits == null) throw new HttpError(429, "busy - try again later");
+  return hits;
 }
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, arr] of burstHits) if (!arr.some((t) => now - t < 60_000)) burstHits.delete(k);
-}, 60_000).unref();
 
 function countClick(link, req) {
   if (allowRate(req, "hit", 30, 60_000)) {
@@ -1679,7 +1656,10 @@ wss.on("connection", (ws, req) => {
 
     if (!ws.profile) {
       if (msg && (msg.type === "join" || msg.type === "join-lane")) {
-        void joinLine(ws, msg);
+        void joinLine(ws, msg).catch(() => {
+          sendWs(ws, { type: "error", reason: "service-busy" });
+          ws.close(1013, "service-busy");
+        });
       } else {
         sendWs(ws, { type: "error", reason: "join first" });
       }
@@ -1753,6 +1733,7 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearInterval(limitTimer);
   saveDbSync();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
