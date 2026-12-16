@@ -28,7 +28,8 @@ export function RoomOfferPanel({ session, view, offer }: {
           {offer.fileCount} file{offer.fileCount === 1 ? "" : "s"} · {prettySize(offer.totalBytes)}
         </p>
         <p className="mt-1 text-xs text-[var(--kz-ash)]">
-          Expires <time dateTime={new Date(offer.expiresAt).toISOString()}>{new Date(offer.expiresAt).toLocaleString()}</time>
+          Expires <time dateTime={new Date(offer.expiresAt).toISOString()}>{new Date(offer.expiresAt).toLocaleString()}</time>.
+          {" "}Transfers stop at expiry.
         </p>
       </div>
       {offer.files.length > 0 && (

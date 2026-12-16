@@ -3,6 +3,7 @@ import { BoxReceiver, saveBlob, type TrafficStats, type TransportMode } from "./
 import { failureMessage, inspectRoom, RoomError, type RoomAccess, type RoomOffer } from "./room-api";
 import { diskSink, type FileSink, type VerifiedFile } from "./transfer-integrity";
 import { SpeedMeter } from "./transfer-metrics";
+import { atRoomExpiry } from "./room-lifetime";
 
 const WAIT_FOR_SENDER_MS = 30_000;
 const CHECK_SENDER_MS = 4_000;
@@ -50,6 +51,7 @@ export class ReceiverSession {
   private generation = 0;
   private abort?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
+  private cancelExpiry?: () => void;
   private clock?: ReturnType<typeof setInterval>;
   private engine?: BoxReceiver;
   private access?: RoomAccess;
@@ -73,6 +75,8 @@ export class ReceiverSession {
     this.abort?.abort();
     this.abort = undefined;
     clearTimeout(this.timer);
+    this.cancelExpiry?.();
+    this.cancelExpiry = undefined;
     clearInterval(this.clock);
     this.engine?.dispose();
     this.engine = undefined;
@@ -83,6 +87,15 @@ export class ReceiverSession {
     this.release();
     this.view = initial;
   };
+
+  private watchExpiry(id: number, offer: RoomOffer) {
+    this.cancelExpiry?.();
+    this.cancelExpiry = atRoomExpiry(offer.deadline, () => {
+      if (this.generation !== id) return;
+      this.release();
+      this.update({ stage: "not-found", offer: null, waiting: false, speed: 0 });
+    });
+  }
 
   cancel = (): void => {
     this.release();
@@ -98,6 +111,7 @@ export class ReceiverSession {
   unlock = (password: string): void => {
     if (this.view.stage !== "offer" || !this.view.offer?.locked || !password.trim()) return;
     this.release();
+    this.watchExpiry(this.generation, this.view.offer);
     this.update({ stage: "unlocking", error: "" });
     void this.lookup(this.generation, performance.now() + WAIT_FOR_SENDER_MS, password.trim());
   };
@@ -109,6 +123,7 @@ export class ReceiverSession {
       if (id !== this.generation) return;
       this.access = access;
       const offer = access.room;
+      this.watchExpiry(id, offer);
       const waiting = !offer.online && !offer.reserved && performance.now() < until;
       this.update({ stage: "offer", offer, waiting, error: "", canWrite: !!picker() });
       if (waiting) {
@@ -142,10 +157,12 @@ export class ReceiverSession {
     if (this.view.stage !== "offer" || !access) return;
     const offer = access.room;
     if (offer.locked || offer.reserved || !offer.online || !offer.files.length) return;
+    if (offer.deadline <= Date.now()) return this.probe();
     if (access.tokenExpiresAt && Date.now() >= access.tokenExpiresAt) return this.probe();
 
     this.release();
     const id = this.generation;
+    this.watchExpiry(id, offer);
     this.update({ stage: "preparing", error: "" });
     let sink: FileSink | undefined;
     try {

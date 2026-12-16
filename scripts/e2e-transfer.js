@@ -69,7 +69,15 @@ async function main() {
     const sender = await createPage("sender");
     const receiver = await createPage("receiver");
     await sender.goto(base + "/", { waitUntil: "domcontentloaded" });
-    await sender.getByTestId("box-files").setInputFiles({ name: filename, mimeType: "application/octet-stream", buffer: payload });
+    const [policy] = await Promise.all([
+      sender.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/v1" && response.request().method() === "GET"),
+      sender.getByTestId("box-files").setInputFiles({ name: filename, mimeType: "application/octet-stream", buffer: payload }),
+    ]);
+    assert.equal(policy.status(), 200);
+    const { room_ttl_ms: ttl } = await policy.json();
+    assert.ok(Number.isSafeInteger(ttl) && ttl > 0);
+    await sender.getByTestId("box-lifetime").filter({ hasText: "after opening" }).waitFor();
     await sender.getByTestId("box-password-toggle").click();
     await sender.getByTestId("box-password").fill(password);
     if (mode === "direct") await sender.getByTestId("box-direct-only").check();
@@ -83,6 +91,8 @@ async function main() {
     token = result.sender_token;
     code = result.room.code;
     assert.equal(result.room.password, true);
+    assert.equal(Date.parse(result.room.expires_at) - Date.parse(result.room.created_at), ttl);
+    assert.equal(await sender.locator("#transfer time").getAttribute("datetime"), result.room.expires_at);
     assert.equal(result.room.transport, mode === "direct" ? "direct-only" : "auto");
     assert.match(code, /^[A-Z0-9]{6}$/);
     const invite = sender.getByTestId("box-code");
@@ -94,6 +104,7 @@ async function main() {
 
     await receiver.goto(base + "/r/" + code, { waitUntil: "domcontentloaded" });
     await receiver.getByTestId("box-password").fill(password);
+    assert.equal(await receiver.locator("main time").getAttribute("datetime"), result.room.expires_at);
     await receiver.getByTestId("box-unlock").click();
     await receiver.getByText(filename, { exact: true }).first().waitFor();
     const [download] = await Promise.all([

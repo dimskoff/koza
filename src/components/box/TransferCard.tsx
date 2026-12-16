@@ -10,8 +10,11 @@ import { QrDialog } from "../koza/QrCode";
 import { useTransferGuard } from "../transition";
 import { FileGlyph, FingerprintHover, PeerSpin, ScanSweep } from "./visuals";
 import { ReceiversList } from "./ReceiversList";
-import { type BoxFile, fmtDuration, prettySize, shortLinkOf } from "./lib";
-import { closeRoom, failureMessage, openRoom, requestKey, type LiveRoom } from "./room-api";
+import { type BoxFile, fmtEta, prettySize, shortLinkOf } from "./lib";
+import {
+  closeRoom, failureMessage, inspectLifetime, openRoom, passwordHint, requestKey, validRoomPassword, type LiveRoom,
+} from "./room-api";
+import { atRoomExpiry } from "./room-lifetime";
 import { MAX_FILES } from "./transfer-integrity";
 import { emptyView, receiving, SenderSession } from "./sender-session";
 
@@ -21,6 +24,51 @@ interface StagedItem {
 }
 
 type Stage = "collect" | "creating" | "live" | "closing" | "close-error";
+
+/** Fetch policy only after the sender selects files, without sending metadata.
+ * A failed check must not silently substitute a hardcoded room lifetime. */
+function OpenLine({ creating, invalidPassword, onOpen }: {
+  creating: boolean;
+  invalidPassword: boolean;
+  onOpen: () => void;
+}) {
+  const [lifetime, setLifetime] = useState<string | null>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void inspectLifetime(controller.signal).then((label) => {
+      if (!controller.signal.aborted) setLifetime(label);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLifetime(null);
+    });
+    return () => controller.abort();
+  }, [attempt]);
+
+  return (
+    <>
+      <p role="status" id="box-lifetime" data-testid="box-lifetime" className="text-xs leading-relaxed text-[var(--kz-ash)]">
+        {lifetime ? `This line expires ${lifetime} after opening. Transfers stop at expiry.`
+          : lifetime === undefined ? "Checking how long this line will stay open…"
+          : <>Could not check the room lifetime.{" "}
+            <button type="button" className="underline" onClick={() => {
+              setLifetime(undefined);
+              setAttempt((n) => n + 1);
+            }}>Try again</button></>}
+      </p>
+      <button
+        onClick={onOpen}
+        data-testid="box-create"
+        aria-describedby="box-lifetime"
+        disabled={creating || invalidPassword || !lifetime}
+        className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <Zap className="h-4 w-4" />
+        {creating ? "Creating room…" : "Open line"}
+        <ArrowRight className="h-4 w-4" />
+      </button>
+    </>
+  );
+}
 
 export function TransferCard() {
   const [staged, setStaged] = useState<StagedItem[]>([]);
@@ -45,7 +93,7 @@ export function TransferCard() {
   const copiedTimer = useRef<number | null>(null);
   const creating = stage === "creating";
   const live = stage === "live";
-  const { rows, elapsed } = view;
+  const { rows, remaining } = view;
   const code = offer?.code ?? "";
   const fingerprint = offer?.fingerprint ?? "";
   const invite = shortLinkOf(code);
@@ -54,9 +102,25 @@ export function TransferCard() {
   const deliveredCount = rows.filter((row) => row.status === "done").length;
   const activeCount = rows.filter(receiving).length;
   const anyActive = activeCount > 0;
-  const invalidPassword = protect && password.trim().length < 4;
+  const invalidPassword = protect && !validRoomPassword(password);
 
   useTransferGuard(stage !== "collect", "Leave this page? Sharing will stop for everyone using this link.");
+
+  useEffect(() => {
+    if (!live || !offer) return;
+    return atRoomExpiry(offer.deadline, () => {
+      const current = session.current;
+      if (!current || current.live.room !== offer || busy.current) return;
+      current.dispose();
+      session.current = null;
+      setOffer(null);
+      setView(emptyView);
+      setStage("collect");
+      setQrOpen(false);
+      setLinkCopied(false);
+      setErrorReason("This line expired. Open a new line to share these files again.");
+    });
+  }, [live, offer]);
 
   useEffect(() => {
     const leave = () => {
@@ -205,7 +269,7 @@ export function TransferCard() {
           {live && (
             <span className="kz-mono flex items-center gap-1.5 text-[11px] text-[var(--kz-smoke)]">
               <Timer className="h-3.5 w-3.5" />
-              {fmtDuration(elapsed)}
+              {fmtEta(remaining)} left
             </span>
           )}
         </span>
@@ -332,12 +396,12 @@ export function TransferCard() {
                     <KeyRound className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
                     <input data-testid="box-password" value={password}
                       onChange={(e) => { changed(); setPassword(e.target.value); }} type="password"
-                      placeholder="At least 4 characters" aria-label="Room password" required
+                      placeholder="Room password" aria-label="Room password" required
                       aria-invalid={invalidPassword} aria-describedby="box-password-hint" autoComplete="new-password"
                       className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]" />
                   </div>
                   <p id="box-password-hint" className="mt-2 text-xs text-[var(--kz-ash)]">
-                    Use at least 4 characters. Share the password separately.
+                    {passwordHint} Share the password separately.
                   </p>
                 </div>
               )}
@@ -353,16 +417,7 @@ export function TransferCard() {
                 {" "}The service receives file names and sizes to create the offer.
               </p>
               {errorReason && <p role="alert" className="text-sm text-[var(--kz-coral)]">{errorReason}</p>}
-              <button
-                onClick={startTransfer}
-                data-testid="box-create"
-                disabled={creating || invalidPassword}
-                className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Zap className="h-4 w-4" />
-                {creating ? "Creating room…" : "Open line"}
-                <ArrowRight className="h-4 w-4" />
-              </button>
+              <OpenLine creating={creating} invalidPassword={invalidPassword} onOpen={startTransfer} />
             </motion.div>
           )}
         </fieldset>

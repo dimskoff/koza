@@ -17,10 +17,10 @@ export interface SenderView {
   rows: ReceiverRow[];
   lobby: "opening" | "ready" | "retrying" | "offline";
   reason: string;
-  elapsed: number;
+  remaining: number;
 }
 
-export const emptyView: SenderView = { rows: [], lobby: "opening", reason: "", elapsed: 0 };
+export const emptyView: SenderView = { rows: [], lobby: "opening", reason: "", remaining: 0 };
 
 /** A single owner for all transports and timers belonging to an immutable room. */
 export class SenderSession {
@@ -29,7 +29,6 @@ export class SenderSession {
   private lobby: BoxLobby | null = null;
   private state: SenderView["lobby"] = "opening";
   private reason = "";
-  private start = performance.now();
   private counter = 0;
   private offset = Math.floor(Math.random() * PEER_NAMES.length);
   private timer: ReturnType<typeof setInterval>;
@@ -55,7 +54,7 @@ export class SenderSession {
       })),
       lobby: this.state,
       reason: this.reason,
-      elapsed: performance.now() - this.start,
+      remaining: Math.max(0, this.live.room.deadline - Date.now()),
     });
   }
 

@@ -5,6 +5,9 @@ import { crc32 } from "node:zlib";
 import { buildZip, uniqueNames } from "../src/components/box/zip.ts";
 import test from "node:test";
 import { SpeedMeter } from "../src/components/box/transfer-metrics.ts";
+import { atRoomExpiry, lifetimeLabel, roomDeadline } from "../src/components/box/room-lifetime.ts";
+import contract from "../server/contract.json" with { type: "json" };
+import rooms from "../server/rooms.js";
 import {
   CHUNK_SIZE,
   MAX_IN_FLIGHT,
@@ -17,6 +20,45 @@ import {
 
 const checksum = (data) => "sha256-v1:" + createHash("sha256").update(data).digest("hex");
 const noop = () => {};
+
+test("the Box client and the room API agree on file names and offer limits", () => {
+  const file = (name) => ({ name, size: 0 });
+  const allowed = Array.from({ length: contract.maxFilesPerRoom }, (_, i) => file("№" + i + " 📂"));
+  allowed[0] = file("x".repeat(contract.maxFileNameLength));
+  const api = (files) => rooms.validateOffer({ files }, contract, Error).files;
+  assert.deepEqual(freezeManifest(allowed), api(allowed));
+  for (const files of [[], [...allowed, file("extra")], ...[
+    ".", "..", "  ", "x".repeat(contract.maxFileNameLength + 1), "line\nbreak", "a\u0085b", "\ud800",
+  ].map((name) => [file(name)])]) {
+    assert.throws(() => api(files));
+    assert.throws(() => freezeManifest(files));
+  }
+});
+
+test("configured lifetimes and shared expiry stay accurate on skewed device clocks", () => {
+  assert.equal(lifetimeLabel(600_000), "10 minutes");
+  assert.equal(lifetimeLabel(7_200_000), "2 hours");
+  assert.equal(lifetimeLabel(3_601_500), "1 hour 1 second 500 milliseconds");
+  for (const value of [undefined, null, "600000", 0, -1, NaN, 0.5]) assert.throws(() => lifetimeLabel(value));
+  const then = "2026-12-16T08:00:00.000Z";
+  const end = "2026-12-16T08:10:00.000Z";
+  for (const local of [1_000, 10_000_000]) {
+    assert.deepEqual(roomDeadline(end, then, local), { expiresAt: Date.parse(end), deadline: local + 600_000 });
+    assert.equal(roomDeadline(end, end, local).deadline, local);
+  }
+  assert.equal(roomDeadline(end, undefined, 0).deadline, Date.parse(end));
+  assert.throws(() => roomDeadline(undefined, then));
+  assert.throws(() => roomDeadline(end, "invalid"));
+});
+
+test("closing or replacing a room cancels its expiry callback", async () => {
+  let expired = 0;
+  const cancel = atRoomExpiry(Date.now() - 1, () => { expired++; });
+  cancel();
+  cancel();
+  await new Promise((resolve) => atRoomExpiry(Date.now() - 1, () => { expired++; resolve(); }));
+  assert.equal(expired, 1);
+});
 
 test("ZIP entries have disjoint portable names, correct offsets, contents and CRC", async () => {
   const names = ["a.txt", "a.txt", "a (1).txt", "A.TXT", "ä.txt", "a\u0308.txt", "con.txt", "../", "x".repeat(255), "x".repeat(255)];
