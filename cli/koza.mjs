@@ -7,6 +7,7 @@ const usage = `Koza CLI (Node 22.13+)
   info <slug>                     inspect link metadata
   open <slug>                     resolve a visit; print a destination, never open it
   list [cursor]                   one admin page, including its next_cursor
+  list --all                      collect all admin pages in stable order
   burn <slug>                     delete a link (admin)
   room [password]                 reserve an empty code (not a file upload)
   close <code>                    close a room (sender or admin)
@@ -56,14 +57,39 @@ async function call(path, { method = "GET", body, admin = false, token } = {}) {
   return result;
 }
 
+async function listAll() {
+  const items = [];
+  const seen = new Set();
+  let cursor = null;
+  let total;
+  do {
+    const tail = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+    const page = await call("/links" + tail, { admin: true });
+    if (!Array.isArray(page.items) || !Number.isSafeInteger(page.total) || page.total < 0 ||
+        (page.next_cursor !== null && (typeof page.next_cursor !== "string" || !page.next_cursor))) {
+      throw new Error("Expected an API with cursor pagination");
+    }
+    total ??= page.total;
+    for (const item of page.items) items.push(item);
+    cursor = page.next_cursor;
+    if (cursor !== null) {
+      if (seen.has(cursor)) throw new Error("The API returned a repeated cursor");
+      seen.add(cursor);
+    }
+  } while (cursor !== null);
+  return { total, count: items.length, items, next_cursor: null };
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
-    options: { help: { type: "boolean", short: "h" } }, allowPositionals: true, strict: true,
+    options: { help: { type: "boolean", short: "h" }, all: { type: "boolean" } },
+    allowPositionals: true, strict: true,
   });
   const [command, first, second, third] = positionals;
   if (!command || command === "help" || values.help) return usage;
   const max = { shorten: 3, info: 1, open: 1, burn: 1, list: 1, stats: 0, room: 1, close: 1 };
   if (!Object.hasOwn(max, command) || positionals.length - 1 > max[command]) throw new Error(usage);
+  if (values.all && (command !== "list" || first !== undefined)) throw new Error("Usage: list --all (no cursor)");
   switch (command) {
     case "shorten": {
       if (!first) throw new Error("Usage: shorten <url> [slug]");
@@ -74,6 +100,7 @@ async function main() {
       });
     }
     case "list":
+      if (values.all) return listAll();
       return call("/links" + (first ? "?cursor=" + encodeURIComponent(first) : ""), { admin: true });
     case "info":
       return call("/links/" + id(first));

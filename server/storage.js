@@ -270,8 +270,8 @@ function openStore(directory, Database = DatabaseSync) {
       request: db.prepare(`SELECT ${COLUMNS}, request_hash FROM links WHERE request_key=?`),
       remove: db.prepare("DELETE FROM links WHERE slug=?"),
       first: db.prepare(`SELECT ${COLUMNS} FROM links ORDER BY created_at DESC, slug ASC LIMIT ?`),
-      page: db.prepare(`SELECT ${COLUMNS} FROM links WHERE created_at < ? OR (created_at = ? AND slug > ?)
-        ORDER BY created_at DESC, slug ASC LIMIT ?`),
+      sameDate: db.prepare(`SELECT ${COLUMNS} FROM links WHERE created_at = ? AND slug > ? ORDER BY slug ASC LIMIT ?`),
+      older: db.prepare(`SELECT ${COLUMNS} FROM links WHERE created_at < ? ORDER BY created_at DESC, slug ASC LIMIT ?`),
       hit: db.prepare("UPDATE links SET clicks=clicks+1 WHERE id=? RETURNING clicks"),
       visitCount: db.prepare("SELECT visits FROM links WHERE id=?"),
       notice: db.prepare("UPDATE links SET notices=notices+1 WHERE id=?"),
@@ -305,9 +305,11 @@ function openStore(directory, Database = DatabaseSync) {
         return row && { hash: row.request_hash, link: decode(row) };
       }),
       listLinks: (limit, cursor) => execute(() => {
-        const rows = cursor
-          ? sql.page.all(cursor.createdAt, cursor.createdAt, cursor.slug, limit)
-          : sql.first.all(limit);
+        if (!cursor) return sql.first.all(limit).map(decode);
+        // Two indexed seeks instead of an OR-filter over earlier pages.
+        // Preserve the descending date and ascending slug tie-break order.
+        const rows = sql.sameDate.all(cursor.createdAt, cursor.slug, limit);
+        if (rows.length < limit) rows.push(...sql.older.all(cursor.createdAt, limit - rows.length));
         return rows.map(decode);
       }),
       createLink: (link, request) => execute(() => sql.insert.run(...linkArgs(link, request)).changes === 1, true),
