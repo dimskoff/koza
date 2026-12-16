@@ -3,10 +3,11 @@ import type { Metadata, Viewport } from "next";
 import { connection } from "next/server";
 import { ARRIVAL_SCRIPT } from "@/lib/arrival";
 import { getSite } from "@/lib/site";
+import "@fontsource-variable/geist";
 import "./globals.css";
 
 export const viewport: Viewport = {
-  themeColor: "#050506",
+  themeColor: "#0a0a0b",
   colorScheme: "dark",
 };
 
@@ -33,8 +34,8 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className="dark bg-[#050506]"
-      style={{ backgroundColor: "#050506", colorScheme: "dark" }}
+      className="dark bg-[#0a0a0b]"
+      style={{ backgroundColor: "#0a0a0b", colorScheme: "dark" }}
       suppressHydrationWarning
     >
       <head>
@@ -45,8 +46,8 @@ export default async function RootLayout({
         <link rel="preconnect" href={site.baseUrl} />
       </head>
       <body
-        className="bg-[#050506] text-[#e6e6e6] antialiased"
-        style={{ backgroundColor: "#050506", colorScheme: "dark" }}
+        className="bg-[#0a0a0b] text-[#f5f4f3] antialiased"
+        style={{ backgroundColor: "#0a0a0b", colorScheme: "dark" }}
       >
         {children}
       </body>

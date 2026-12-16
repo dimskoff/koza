@@ -3,49 +3,70 @@
 
 import { SUBPAGE_PATH } from "@/lib/pages";
 import { getSite } from "@/lib/site";
-import { ArrowUpRight, Loader2 } from "lucide-react";
+import { Box, Link2 } from "lucide-react";
 import { BoxMark, LinkMark } from "./marks";
 import { GithubLink } from "./GithubLink";
-import { getProductUrl, onNavClick, prefetchProduct, switchTo, useProductTransition, type ProductMode } from "./transition";
+import { getProductUrl, onNavClick, prefetchProduct, useProductTransition, type ProductMode } from "./transition";
+
+/** Tint only the part of the actual public hostname that identifies Box.
+ * An unrelated custom Box domain must not inherit a made-up prefix. */
+function Wordmark({ host, base }: { host: string; base: string }) {
+  const subdomain = host.endsWith(`.${base}`) ? host.slice(0, -base.length) : "";
+  const name = host.slice(subdomain.length);
+  const dot = name.lastIndexOf(".");
+  return (
+    <span className="min-w-0 truncate text-[17px] font-semibold tracking-[-0.035em] sm:text-xl">
+      <span className="text-[var(--kz-coral)]">{subdomain}</span>
+      {dot < 0 ? name : (
+        <>
+          {name.slice(0, dot)}<span className="text-[var(--kz-coral)]">.</span>{name.slice(dot + 1)}
+        </>
+      )}
+    </span>
+  );
+}
 
 export function SiteNav({ product }: { product: ProductMode }) {
   const site = getSite();
-  const other = product === "box" ? "url" : "box";
-  const switching = useProductTransition() === other;
+  const target = useProductTransition();
+  const current = target === "box" || target === "url" ? target : product;
   const host = product === "box" ? site.boxHost : site.host;
-  const otherHost = other === "box" ? site.boxHost : site.host;
-  const shown = switching ? otherHost : host;
+  const shown = current === "box" ? site.boxHost : site.host;
 
   return (
-    <header className="px-4 pt-4">
-      <div className="kz-glass mx-auto flex min-h-12 w-full max-w-xl items-center justify-between gap-3 rounded-[14px] py-2 pl-4 pr-2">
+    <header className="px-4 sm:px-8">
+      <div className="mx-auto flex min-h-16 w-full max-w-5xl items-center justify-between gap-3 sm:min-h-20">
         <a
           href={getProductUrl(product)}
           onClick={onNavClick(product)}
-          className="flex min-w-0 items-center gap-2.5 rounded"
+          className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg"
           aria-label={`${host} home`}
+          title={host}
         >
           <span className="shrink-0">
-            {(switching ? other : product) === "box" ? <BoxMark size={20} /> : <LinkMark size={20} />}
+            {current === "box" ? <BoxMark size={28} /> : <LinkMark size={25} />}
           </span>
-          <span className="kz-mono min-w-0 break-all text-sm text-[var(--kz-mist)]">
-            {shown}
-          </span>
+          <Wordmark host={shown} base={site.host} />
         </a>
-        <button
-          type="button"
-          onClick={() => switchTo(other)}
-          onMouseEnter={() => prefetchProduct(other)}
-          onFocus={() => prefetchProduct(other)}
-          disabled={switching}
-          className="kz-neutral-btn flex h-8 w-[76px] shrink-0 cursor-pointer items-center justify-center gap-1.5 text-xs disabled:opacity-85"
-          aria-label={other === "box" ? `Switch to ${otherHost}` : "Switch to URL shortener"}
-          title={otherHost}
-        >
-          {switching && <Loader2 className="h-3 w-3 animate-spin" />}
-          <span>{other}</span>
-          {!switching && <ArrowUpRight className="h-3 w-3" strokeWidth={2.4} />}
-        </button>
+        <nav className="kz-switcher" aria-label="Products">
+          {(["url", "box"] as const).map((mode) => {
+            const Icon = mode === "box" ? Box : Link2;
+            return (
+              <a
+                key={mode}
+                href={getProductUrl(mode)}
+                onClick={onNavClick(mode)}
+                onMouseEnter={() => prefetchProduct(mode)}
+                onFocus={() => prefetchProduct(mode)}
+                aria-current={current === mode ? "true" : undefined}
+                title={mode === "box" ? site.boxHost : site.host}
+              >
+                <Icon className="hidden size-4 min-[400px]:block" aria-hidden="true" />
+                {mode === "box" ? "Box" : "Links"}
+              </a>
+            );
+          })}
+        </nav>
       </div>
     </header>
   );
@@ -53,21 +74,15 @@ export function SiteNav({ product }: { product: ProductMode }) {
 
 export function SiteFooter() {
   return (
-    <footer className="kz-hairline-t">
-      <div className="kz-mono mx-auto flex w-full max-w-xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 text-[11px] text-[var(--kz-smoke)]">
-        <a href={SUBPAGE_PATH.policy} onClick={onNavClick("policy")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
-          policy <ArrowUpRight className="h-3 w-3" />
-        </a>
-        <div className="flex flex-wrap items-center gap-1">
-          <GithubLink />
-          <a href={SUBPAGE_PATH.status} onClick={onNavClick("status")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
-            status <ArrowUpRight className="h-3 w-3" />
-          </a>
-          <a href={SUBPAGE_PATH.docs} onClick={onNavClick("docs")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
-            api <ArrowUpRight className="h-3 w-3" />
-          </a>
-          <p className="px-1.5">© 2026 koza</p>
-        </div>
+    <footer className="mt-auto px-4 sm:px-8">
+      <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-center gap-x-4 border-t border-[var(--kz-hairline)] py-3 text-[13px] text-[var(--kz-smoke)] sm:justify-between sm:py-4">
+        <p className="hidden sm:block">© 2026 Koza</p>
+        <nav aria-label="About Koza" className="flex flex-wrap items-center justify-center gap-1">
+          <a href={SUBPAGE_PATH.policy} onClick={onNavClick("policy")} className="kz-ghost-btn flex min-h-10 items-center px-2.5">Privacy</a>
+          <a aria-label="status" href={SUBPAGE_PATH.status} onClick={onNavClick("status")} className="kz-ghost-btn flex min-h-10 items-center px-2.5 capitalize">status</a>
+          <a href={SUBPAGE_PATH.docs} onClick={onNavClick("docs")} className="kz-ghost-btn flex min-h-10 items-center px-2.5">API</a>
+          <GithubLink label="GitHub" />
+        </nav>
       </div>
     </footer>
   );

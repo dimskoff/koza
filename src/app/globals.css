@@ -45,28 +45,28 @@
 
 :root {
   scrollbar-gutter: stable;
-  --font-geist-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+  --font-geist-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
   --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --font-inter: var(--font-geist-sans);
   --radius: 0.625rem;
-  --kz-bg: #050506;
-  --kz-elev: #0b0c0e;
-  --kz-obsidian: #111214;
-  --kz-graphite: #1b1c1e;
+  --kz-bg: #0a0a0b;
+  --kz-elev: #141416;
+  --kz-obsidian: #1b1b1f;
+  --kz-graphite: #252529;
   --kz-hairline: rgba(255, 255, 255, 0.08);
   --kz-hairline-strong: rgba(255, 255, 255, 0.14);
-  --kz-mist: #e6e6e6;
-  --kz-ash: #b6b7ba;
-  --kz-smoke: #9b9da1;
-  --kz-coral: #ff6363;
+  --kz-mist: #f5f4f3;
+  --kz-ash: #bebec5;
+  --kz-smoke: #a6a6af;
+  --kz-coral: #ff756f;
   --kz-ember: rgba(69, 35, 36, 0.55);
   --kz-sky: #63a1ff;
-  --background: #050506;
-  --foreground: #e6e6e6;
-  --card: #0b0c0e;
-  --card-foreground: #e6e6e6;
-  --popover: #111214;
-  --popover-foreground: #e6e6e6;
+  --background: #0a0a0b;
+  --foreground: #f5f4f3;
+  --card: #141416;
+  --card-foreground: #f5f4f3;
+  --popover: #1b1b1f;
+  --popover-foreground: #f5f4f3;
   --primary: oklch(0.205 0 0);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.97 0 0);
@@ -132,21 +132,24 @@
   * {
     @apply border-border outline-ring/50;
   }
-  /* Both sites are void-black — paint the canvas dark before React
+  /* Both sites are void-black - paint the canvas dark before React
      hydrates so route swaps and the wipe veil never flash white. */
   html,
   body {
-    background: #050506;
+    background: #0a0a0b;
     color-scheme: dark;
   }
   body {
     @apply text-foreground;
+    font-family: var(--font-geist-sans);
   }
 }
 
 /* Shared product surface; design tokens inherit from :root, including dialogs. */
 .kz-root {
-  background: var(--kz-bg);
+  background:
+    radial-gradient(ellipse 42rem 24rem at 50% 0, rgb(255 117 111 / 4.5%), transparent),
+    var(--kz-bg);
   color: var(--kz-mist);
   font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   scroll-behavior: smooth;
@@ -181,19 +184,87 @@
     0 12px 28px -12px rgba(0, 0, 0, 0.7);
 }
 
-/* Edge-highlight card: defined by border, not fill */
-.kz-edge {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.008));
+/* Keep the entry point within easy reach, even when the form's contents
+   change height. On short screens and mobile, let the document scroll. */
+.kz-main {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(2rem, calc(18svh - 3.25rem), 10rem) 1rem 3.5rem;
+}
+
+.kz-headline {
+  color: var(--kz-mist);
+  font-size: clamp(1.875rem, 6vw, 2.875rem);
+  line-height: 1.12;
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.kz-headline > span {
+  color: var(--kz-coral);
+}
+
+@media (max-width: 639px) {
+  .kz-main {
+    padding-top: clamp(1.5rem, calc(12svh - 2rem), 4.5rem);
+    padding-bottom: 2rem;
+  }
+}
+
+@media (max-height: 500px) {
+  .kz-main { padding-top: 1rem; padding-bottom: 1rem; }
+}
+
+.kz-switcher {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 3px;
+  background: rgb(255 255 255 / 3%);
   border: 1px solid var(--kz-hairline);
   border-radius: 14px;
 }
 
-/* Glass surface (nav / floating bars) */
-.kz-glass {
-  background: rgba(11, 12, 14, 0.66);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+.kz-switcher a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  min-height: 36px;
+  color: var(--kz-smoke);
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 10px;
+  transition: color .16s ease, background .16s ease;
+}
+
+.kz-switcher a:hover { color: var(--kz-mist); }
+
+.kz-switcher a[aria-current] {
+  background: var(--kz-graphite);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%), 0 1px 3px rgb(0 0 0 / 20%);
+  color: var(--kz-mist);
+}
+
+.kz-switcher a[aria-current] svg { color: var(--kz-coral); }
+@media (max-width: 460px) {
+  .kz-switcher a { padding: 0 10px; font-size: 13px; }
+}
+@media (pointer: coarse) {
+  .kz-switcher a { min-height: 44px; }
+}
+
+.kz-edge {
+  background: var(--kz-elev);
   border: 1px solid var(--kz-hairline);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 14%);
 }
 
 /* Recessed inset input */
@@ -205,11 +276,11 @@
   border-radius: 12px;
   transition: box-shadow 0.2s ease;
 }
-.kz-inset:focus-within {
+.kz-inset:focus,
+:is(.kz-inset, .kz-input-group):has(> input:focus, > textarea:focus, > select:focus) {
   box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.35),
-    inset 0 0 0 1px rgba(255, 99, 99, 0.45),
-    0 0 0 3px rgba(255, 99, 99, 0.1);
+    inset 0 0 0 1px rgb(255 117 111 / 65%),
+    0 0 0 3px rgb(255 117 111 / 12%);
 }
 
 .kz-cta {
@@ -222,16 +293,16 @@
     0 1px 2px rgba(0, 0, 0, 0.4);
   transition: filter 0.15s ease, transform 0.15s ease;
 }
-.kz-cta:hover {
+.kz-cta:not(:disabled):hover {
   filter: brightness(1.08);
 }
-.kz-cta:active {
+.kz-cta:not(:disabled):active {
   transform: translateY(1px);
 }
 
 .kz-neutral-btn {
   background: var(--kz-mist);
-  color: #111214;
+  color: #1b1b1f;
   border-radius: 10px;
   font-weight: 500;
   transition: filter 0.15s ease, transform 0.15s ease;
@@ -272,9 +343,9 @@
   background: rgba(255, 255, 255, 0.2);
 }
 
-/* ── Motion helpers (box transfer visuals) ───────────────────── */
+/* Motion helpers (box transfer visuals) */
 
-/* radar sweep rotation — pure CSS so the disc always spins */
+/* radar sweep rotation - pure CSS so the disc always spins */
 @keyframes kz-spin {
   to {
     transform: rotate(360deg);
@@ -298,14 +369,14 @@
   animation: kz-sweep 1.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
-/* ── product switch: skeleton → card crossfade (see components/skeletons.tsx) ── */
+/* Product switch crossfade (see components/skeletons.tsx) */
 .kz-veil {
   opacity: 0;
   transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .kz-veil > * {
   /* opaque base so the card underneath doesn't bleed through mid-fade */
-  background-color: var(--kz-bg, #050506);
+  background-color: var(--kz-bg, #0a0a0b);
   border-radius: 14px;
 }
 .kz-veil-content {
@@ -322,7 +393,20 @@ html[data-arrive] .kz-veil-content {
 }
 :where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--kz-coral);
-  outline-offset: 2px;
+  outline-offset: 3px;
+}
+
+@supports selector(:has(> input:focus)) {
+  :is(.kz-inset, .kz-input-group) > :is(input:not([type=checkbox],[type=radio]), textarea, select):focus-visible {
+    outline: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :is(.kz-inset, .kz-input-group) > :is(input, textarea, select):focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+  .kz-switcher a[aria-current] { outline: 1px solid Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -335,7 +419,7 @@ html[data-arrive] .kz-veil-content {
   html[data-arrive] .kz-veil-content { opacity: 1; }
 }
 
-/* page-level veil covers the whole main — square corners */
+/* page-level veil covers the whole main - square corners */
 .kz-veil-page > * {
   border-radius: 0;
 }

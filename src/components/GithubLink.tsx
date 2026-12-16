@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
 
 import { getSite } from "@/lib/site";
 
@@ -71,16 +70,15 @@ export function GithubLink({ label = "github" }: { label?: string }) {
       href={getSite().repoUrl}
       target="_blank"
       rel="noreferrer"
-      className="kz-ghost-btn flex items-center gap-1 rounded-md px-1.5 py-1"
+      className="kz-ghost-btn flex min-h-10 items-center gap-1.5 px-2.5"
     >
-      <GithubMark className="h-3 w-3" />
+      <GithubMark />
       {label}
       {stars !== null && (
         <span className="kz-mono rounded-full bg-white/[0.07] px-1.5 text-[10px] leading-4 text-[var(--kz-ash)]">
           ★ {stars}
         </span>
       )}
-      <ArrowUpRight className="h-3 w-3" />
     </a>
   );
 }

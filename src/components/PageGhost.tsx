@@ -9,7 +9,7 @@ import { useProductTransition } from "./transition";
 
 export { STATUS_MAIN_CLASS } from "@/lib/pages";
 
-const HOME_MAIN_CLASS = "flex flex-1 flex-col items-center justify-center px-4 py-8";
+const HOME_MAIN_CLASS = "kz-main";
 
 /* Never mount a second docs/status/policy tree solely to display a placeholder. */
 export function GhostMain({ page }: { page: PageTarget }) {
@@ -18,7 +18,7 @@ export function GhostMain({ page }: { page: PageTarget }) {
       return (
         <main className={HOME_MAIN_CLASS} aria-hidden="true">
           <Headline product="url" />
-          <div className="mt-8 w-full max-w-xl">
+          <div className="mt-8 w-full max-w-2xl">
             <ShortenerSkeleton />
           </div>
         </main>
@@ -27,7 +27,7 @@ export function GhostMain({ page }: { page: PageTarget }) {
       return (
         <main className={HOME_MAIN_CLASS} aria-hidden="true">
           <Headline product="box" />
-          <div className="mt-8 w-full max-w-xl">
+          <div className="mt-8 w-full max-w-2xl">
             <TransferSkeleton />
           </div>
         </main>
