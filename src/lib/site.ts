@@ -22,6 +22,10 @@ export interface SiteConfig {
   repoUrl: string;
   /** explicit signaling WebSocket URL; empty = same host + /signal */
   signalUrl: string;
+  apiPort: number;
+  stunUrls: string[];
+  localIceOnly: boolean;
+  externalAssets: boolean;
 }
 
 declare global {
@@ -30,20 +34,47 @@ declare global {
   }
 }
 
-const trimSlash = (s: string) => s.replace(/\/+$/, "");
+const localHost = (name: string) =>
+  name === "localhost" || name.endsWith(".localhost") || name === "[::1]" || /^127\.(?:\d+\.){2}\d+$/.test(name);
+
+function origin(host: string, override?: string): URL {
+  const configured = override?.trim();
+  const name = new URL(`http://${host.trim()}`).hostname;
+  const url = new URL(configured || `${localHost(name) ? "http" : "https"}://${host.trim()}`);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+    url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Koza public URLs must be HTTP(S) origins without a path, query or credentials");
+  }
+  return url;
+}
+
+const DEFAULT_STUN = [
+  "stun:stun.cloudflare.com:3478",
+  "stun:stun.l.google.com:19302",
+  "stun:stun1.l.google.com:19302",
+];
 
 function fromEnv(): SiteConfig {
-  const host = (process.env.KOZA_HOST || "localhost:3000").trim().toLowerCase();
-  const boxHost = (process.env.KOZA_BOX_HOST || `box.${host}`).trim().toLowerCase();
-  const local = host.startsWith("localhost") || host.startsWith("127.");
-  const proto = local ? "http" : "https";
+  const base = origin(process.env.KOZA_HOST || "localhost:3000", process.env.KOZA_BASE_URL);
+  const fallbackBox = localHost(base.hostname) ? `box.localhost${base.port ? ":" + base.port : ""}` : `box.${base.host}`;
+  const box = origin(process.env.KOZA_BOX_HOST || fallbackBox, process.env.KOZA_BOX_URL);
+  const apiPort = Number(process.env.KOZA_API_PORT || 8787);
+  if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("Invalid KOZA_API_PORT");
+  const localIceOnly = process.env.KOZA_LOCAL_ICE_ONLY === "1";
+  const stunUrls = process.env.KOZA_STUN_URLS === undefined
+    ? DEFAULT_STUN
+    : process.env.KOZA_STUN_URLS.split(",").map((s) => s.trim()).filter(Boolean);
   return {
-    host,
-    boxHost,
-    baseUrl: trimSlash(process.env.KOZA_BASE_URL || `${proto}://${host}`),
-    boxUrl: trimSlash(process.env.KOZA_BOX_URL || `${proto}://${boxHost}`),
-    repoUrl: trimSlash(process.env.KOZA_REPO_URL || "https://github.com/dimskoff/koza"),
+    host: base.host,
+    boxHost: box.host,
+    baseUrl: base.origin,
+    boxUrl: box.origin,
+    repoUrl: (process.env.KOZA_REPO_URL || "https://github.com/dimskoff/koza").trim().replace(/\/+$/, ""),
     signalUrl: (process.env.KOZA_SIGNAL_URL || "").trim(),
+    apiPort,
+    stunUrls: localIceOnly ? [] : stunUrls,
+    localIceOnly,
+    externalAssets: process.env.KOZA_EXTERNAL_ASSETS === "1",
   };
 }
 
@@ -54,10 +85,18 @@ export function getSite(): SiteConfig {
 
 /** true when the request/page is served on the box host */
 export function isBoxHost(hostHeader: string | null | undefined): boolean {
-  const h = (hostHeader || "").toLowerCase();
-  if (!h) return false;
-  const { boxHost } = getSite();
-  return h === boxHost || h.startsWith("box.");
+  const h = hostHeader?.split(",")[0].trim().toLowerCase();
+  return Boolean(h && h === getSite().boxHost);
+}
+
+/** Match the transfer endpoint even on the shortener's status page. */
+export function signalUrl(): string {
+  const site = getSite();
+  if (site.signalUrl) return site.signalUrl;
+  const url = new URL("/signal", site.boxUrl);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  if (localHost(url.hostname)) url.port = String(site.apiPort);
+  return url.href;
 }
 
 export const shortUrlOf = (slug: string) => `${getSite().baseUrl}/${slug}`;
