@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { freezeManifest, MAX_FILES, type FileMeta } from "./transfer-integrity";
+import { lifetimeLabel, roomDeadline } from "./room-lifetime";
+import contract from "../../../server/contract.json";
 
 export interface RoomOffer {
   code: string;
@@ -13,6 +15,7 @@ export interface RoomOffer {
   reserved: boolean;
   directOnly: boolean;
   expiresAt: number;
+  deadline: number;
 }
 
 export interface RoomAccess {
@@ -39,6 +42,18 @@ export class RoomError extends Error {
 const ROOMS = "/api/v1/box/rooms";
 const roomPath = (code: string) => ROOMS + "/" + encodeURIComponent(code.toUpperCase());
 const REQUEST_TIMEOUT_MS = 15_000;
+
+export const passwordHint = `Use ${contract.minPasswordLength} to ${contract.maxRoomPasswordLength} characters.`;
+
+export function validRoomPassword(value: string): boolean {
+  const length = value.trim().length;
+  return length >= contract.minPasswordLength && length <= contract.maxRoomPasswordLength;
+}
+
+export async function inspectLifetime(signal: AbortSignal): Promise<string> {
+  const config = await request("/api/v1", { signal });
+  return lifetimeLabel(config.room_ttl_ms);
+}
 
 export function requestKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -82,9 +97,10 @@ function readRoom(value: unknown, unlocked = false): RoomOffer {
   const files = locked || reserved ? [] : freezeManifest(r.files);
   const count = r.file_count;
   const total = r.total_size;
-  const expiresAt = Date.parse(String(r.expires_at));
+  const { expiresAt, deadline } = roomDeadline(r.expires_at, r.server_time);
+  if (deadline <= Date.now()) throw new RoomError(410, "The room has expired.");
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count > MAX_FILES ||
-      count < 0 || !Number.isFinite(expiresAt) || (count === 0) !== reserved ||
+      count < 0 || (count === 0) !== reserved ||
       typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 ||
       (!locked && (files.length !== count || total !== files.reduce((n, file) => n + file.size, 0)))) {
     throw new Error("The advertised file list could not be verified.");
@@ -92,7 +108,7 @@ function readRoom(value: unknown, unlocked = false): RoomOffer {
   return Object.freeze({
     code: r.code, files, fileCount: count, totalBytes: total, locked,
     protected: r.password, online: r.sender_online, reserved,
-    directOnly: r.transport === "direct-only", expiresAt,
+    directOnly: r.transport === "direct-only", expiresAt, deadline,
     fingerprint: !locked && typeof r.fingerprint === "string" ? r.fingerprint : "",
   });
 }
@@ -133,7 +149,7 @@ export async function openRoom(files: readonly File[], password: string | null, 
   // Detached before the first await: the API and every sender share one immutable selection.
   const snapshot = Object.freeze([...files]);
   const manifest = freezeManifest(snapshot);
-  if (password !== null && password.trim().length < 4) throw new Error("Use at least four characters or disable the password.");
+  if (password !== null && !validRoomPassword(password)) throw new Error(passwordHint);
   const result = await request(ROOMS, {
     method: "POST",
     headers: { "content-type": "application/json" },

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import contract from "../../../server/contract.json" with { type: "json" };
 
 // The 12 byte frame header must fit in the common 64 KiB SCTP message limit.
 export const CHUNK_SIZE = 64 * 1024 - 12;
 export const MAX_IN_FLIGHT = 20 * 1024 * 1024;
-export const MAX_FILES = 12;
+export const MAX_FILES = contract.maxFilesPerRoom;
 const COMPACT_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_CHUNKS = Math.ceil(MAX_IN_FLIGHT / CHUNK_SIZE);
 export const chunkCountOf = (size: number) => Math.ceil(size / CHUNK_SIZE);
@@ -17,8 +18,8 @@ export function freezeManifest(files: readonly FileMeta[]): readonly FileMeta[] 
   }
   let total = 0;
   return Object.freeze(files.map((file: FileMeta) => {
-    if (!file || typeof file.name !== "string" || !file.name.trim() || file.name.length > 255 ||
-        /[\\/]/.test(file.name) || Array.from(file.name).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+    if (!file || typeof file.name !== "string" || !file.name.trim() || file.name.length > contract.maxFileNameLength ||
+        file.name === "." || file.name === ".." || /[\\/\p{Cc}\p{Cs}]/u.test(file.name) ||
         !Number.isSafeInteger(file.size) || file.size < 0 || chunkCountOf(file.size) > 0x100000000 ||
         !Number.isSafeInteger(total + file.size)) {
       throw new Error("Invalid file name or size in the offer.");
