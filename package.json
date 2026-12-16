@@ -13,11 +13,15 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "dev:api": "node server/server.js",
-    "build": "next build",
+    "build": "next build && node scripts/prepare-standalone.mjs",
     "start": "node .next/standalone/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "check": "npm run lint && npm run typecheck"
+    "check": "npm run lint && npm run typecheck && node --test scripts/test/*.test.mjs",
+    "test": "node scripts/test-local.js",
+    "test:browser": "node scripts/test-local.js --browser",
+    "test:signal": "node scripts/test-local.js --signal",
+    "test:comprehensive": "node scripts/test-local.js --comprehensive"
   },
   "dependencies": {
     "@noble/hashes": "2.5.0",

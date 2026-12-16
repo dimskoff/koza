@@ -1,50 +1,40 @@
+// SPDX-License-Identifier: MPL-2.0
+import { defineConfig } from "eslint/config";
+import js from "@eslint/js";
+import globals from "globals";
 import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
 import nextTypescript from "eslint-config-next/typescript";
-import { dirname } from "path";
-import { fileURLToPath } from "url";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
-  rules: {
-    // TypeScript rules
-    "@typescript-eslint/no-explicit-any": "off",
-    "@typescript-eslint/no-unused-vars": "off",
-    "@typescript-eslint/no-non-null-assertion": "off",
-    "@typescript-eslint/ban-ts-comment": "off",
-    "@typescript-eslint/prefer-as-const": "off",
-    "@typescript-eslint/no-unused-disable-directive": "off",
-    
-    // React rules
-    "react-hooks/exhaustive-deps": "off",
-    "react-hooks/purity": "off",
-    "react/no-unescaped-entities": "off",
-    "react/display-name": "off",
-    "react/prop-types": "off",
-    "react-compiler/react-compiler": "off",
-    
-    // Next.js rules
-    "@next/next/no-img-element": "off",
-    "@next/next/no-html-link-for-pages": "off",
-    
-    // General JavaScript rules
-    "prefer-const": "off",
-    "no-unused-vars": "off",
-    "no-console": "off",
-    "no-debugger": "off",
-    "no-empty": "off",
-    "no-irregular-whitespace": "off",
-    "no-case-declarations": "off",
-    "no-fallthrough": "off",
-    "no-mixed-spaces-and-tabs": "off",
-    "no-redeclare": "off",
-    "no-undef": "off",
-    "no-unreachable": "off",
-    "no-useless-escape": "off",
+const client = ["src/**/*.{ts,tsx}", "next.config.ts"];
+export default defineConfig([
+  { ignores: [".next/**", "**/node_modules/**", "out/**", "build/**", "next-env.d.ts", "server/data/**"] },
+  {
+    files: client,
+    extends: [nextCoreWebVitals, nextTypescript],
+    rules: {
+      "no-unreachable": "error",
+      "no-debugger": "error",
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrors: "none" }],
+      // Surface migration work without disabling these checks globally.
+      "@typescript-eslint/no-explicit-any": "warn",
+      "react-hooks/exhaustive-deps": "warn",
+      "react-hooks/purity": "warn",
+      // Product switches can cross origins and deliberately use a full navigation.
+      "@next/next/no-html-link-for-pages": "warn",
+    },
   },
-}, {
-  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "server/**", "infra/**", "cli/**", "scripts/**", "deploy/**"]
-}];
-
-export default eslintConfig;
+  {
+    files: ["server/**/*.js", "scripts/**/*.{js,mjs}", "cli/**/*.mjs", "*.mjs"],
+    languageOptions: { globals: globals.node },
+    rules: {
+      ...js.configs.recommended.rules,
+      "no-unused-vars": ["error", { argsIgnorePattern: "^_", caughtErrors: "none" }],
+      "no-empty": ["error", { allowEmptyCatch: true }],
+    },
+  },
+  {
+    files: ["server/rules.js", "server/server.js"],
+    // Input validation explicitly rejects control characters.
+    rules: { "no-control-regex": "warn" },
+  },
+]);

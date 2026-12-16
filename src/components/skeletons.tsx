@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AtSign, Sparkles, Zap } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
 
@@ -12,15 +12,11 @@ import { Kbd } from "@/components/ui/kbd";
 function Ghost({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
     <span
-      className={`animate-pulse select-none rounded-md bg-white/[0.07] text-transparent [&_*]:invisible ${className}`}
+      className={`motion-safe:animate-pulse select-none rounded-md bg-white/[0.07] text-transparent [&_*]:invisible ${className}`}
     >
       {children}
     </span>
   );
-}
-
-function GhostIcon({ className }: { className: string }) {
-  return <span className={`inline-block animate-pulse rounded-[4px] bg-white/[0.07] ${className}`} />;
 }
 
 /** twin of <Shortener /> in its idle state */
@@ -33,7 +29,7 @@ export function ShortenerSkeleton() {
             <span className="kz-mono flex h-10 min-w-0 flex-1 items-center text-[15px]">
               <Ghost>Paste a link...</Ghost>
             </span>
-            <span className="flex h-10 shrink-0 animate-pulse items-center justify-center gap-1.5 rounded-[9px] bg-white/[0.1] px-4 text-[13px] font-semibold text-transparent">
+            <span className="flex h-10 shrink-0 motion-safe:animate-pulse items-center justify-center gap-1.5 rounded-[9px] bg-white/[0.1] px-4 text-[13px] font-semibold text-transparent">
               <Sparkles className="invisible h-3.5 w-3.5" />
               Shorten link
             </span>
@@ -70,13 +66,13 @@ export function TransferSkeleton() {
       <div className="p-5 sm:p-6">
         <div className="kz-inset relative flex flex-col items-center justify-center border border-dashed border-[var(--kz-hairline-strong)] px-6 py-9 text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--kz-hairline)] bg-white/[0.04]">
-            <Zap className="h-5 w-5 animate-pulse text-[var(--kz-coral)] opacity-60" />
+            <Zap className="h-5 w-5 motion-safe:animate-pulse text-[var(--kz-coral)] opacity-60" />
           </div>
           <p className="text-[16px] font-medium">
             <Ghost>Drop files here</Ghost>
           </p>
           <p className="kz-mono mt-1 text-[12px]">
-            <Ghost>or press to browse · any type · stays on your device</Ghost>
+            <Ghost>or press to browse · review files before sharing</Ghost>
           </p>
         </div>
       </div>
@@ -92,25 +88,40 @@ export function TransferSkeleton() {
    the real card — no flash, no hydration mismatch. */
 
 export function useArrivalRelease() {
+  // Match server markup on hydration, then unmount hidden animations entirely.
+  const [visible, setVisible] = useState(true);
   useEffect(() => {
     const root = document.documentElement;
-    if (!("arrive" in root.dataset)) return;
-    /* let the skeleton paint at least once, then release the crossfade.
-       setTimeout (not rAF) so a backgrounded tab can never get stuck on it. */
-    const t = window.setTimeout(() => root.removeAttribute("data-arrive"), 60);
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const animate = root.hasAttribute("data-arrive") && !document.hidden && !reduce;
+    const release = () => root.removeAttribute("data-arrive");
+    const dismiss = () => {
+      release();
+      setVisible(false);
+    };
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) dismiss();
+    };
+    const fade = window.setTimeout(release, animate ? 60 : 0);
+    const remove = window.setTimeout(dismiss, animate ? 420 : 0);
+    window.addEventListener("pageshow", restored);
+    window.addEventListener("pagehide", dismiss);
     return () => {
-      window.clearTimeout(t);
-      root.removeAttribute("data-arrive");
+      window.clearTimeout(fade);
+      window.clearTimeout(remove);
+      window.removeEventListener("pageshow", restored);
+      window.removeEventListener("pagehide", dismiss);
     };
   }, []);
+  return visible;
 }
 
 export function ArrivalVeil({ skeleton, children }: { skeleton: ReactNode; children: ReactNode }) {
-  useArrivalRelease();
+  const visible = useArrivalRelease();
   return (
     <div className="relative w-full">
       <div className="kz-veil-content">{children}</div>
-      <div className="kz-veil pointer-events-none absolute inset-x-0 top-0">{skeleton}</div>
+      {visible && <div className="kz-veil pointer-events-none absolute inset-x-0 top-0">{skeleton}</div>}
     </div>
   );
 }
