@@ -230,6 +230,26 @@ test("disk output commits once after verification and reports the actual saved f
   assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()), bytes);
 });
 
+test("storage exhaustion at open, write or close gives an actionable error, not success", async () => {
+  for (const stage of ["open", "write", "close"]) {
+    const maybeFull = async (when) => {
+      if (stage === when) throw new DOMException("Browser quota", "QuotaExceededError");
+    };
+    const handle = {
+      async createWritable() {
+        await maybeFull("open");
+        return { write: () => maybeFull("write"), close: () => maybeFull("close"), async abort() {} };
+      },
+      async getFile() { assert.fail("a failed write must never publish a result"); },
+    };
+    await assert.rejects(async () => {
+      const sink = await diskSink(handle);
+      try { await sink.write(new ArrayBuffer(1)); await sink.commit(); }
+      finally { await sink.abort(); }
+    }, /Not enough storage.*another destination/);
+  }
+});
+
 test("a slow output applies backpressure, deduplicates writes and aborts once", async () => {
   let resume;
   let aborts = 0;
