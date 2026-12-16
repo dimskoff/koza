@@ -65,3 +65,34 @@ test("uncommitted data is never exposed after a failed write", async (t) => {
   assert.equal((await restarted.request("/api/v1/links/second")).status, 404);
   assert.equal(await restarted.stop(), 0);
 });
+
+test("graceful shutdown during concurrent creates retains every acknowledged link", async (t) => {
+  const fixture = apiFixture(t);
+  const api = await fixture.start();
+  const pending = Array.from({ length: 8 }, (_, n) =>
+    api.post("/shorten", {
+      slug: "during-shutdown-" + n, url: "https://example.com/" + n, password: "example-only",
+    }));
+  // Requests not yet admitted may lose their connection or get 503. Begin
+  // draining as soon as the first successful HTTP response actually arrives.
+  const outcomes = Promise.allSettled(pending);
+  const first = await Promise.race(pending);
+  assert.equal(first.status, 201);
+  assert.equal(await api.stop(), 0);
+  const accepted = [];
+  for (const result of await outcomes) {
+    if (result.status === "rejected") {
+      assert.match(result.reason.message, /fetch failed|socket|closed|terminated/i);
+      continue;
+    }
+    if (result.value.status === 201) accepted.push(result.value.body.link);
+    else assert.equal(result.value.status, 503);
+  }
+  assert.ok(accepted.length > 0);
+  const restarted = await fixture.start();
+  for (const { slug, url } of accepted) {
+    const response = await restarted.post("/links/" + slug + "/resolve", { password: "example-only" });
+    assert.deepEqual(response.body.decision, { type: "redirect", url });
+  }
+  assert.equal(await restarted.stop(), 0);
+});
