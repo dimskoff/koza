@@ -22,6 +22,7 @@ const os = require("node:os");
 const util = require("node:util");
 const { WebSocketServer } = require("ws");
 const linkRules = require("./rules");
+const contract = require("./contract.json");
 const { lookupIp } = require("./geo");
 
 const scryptAsync = util.promisify(crypto.scrypt);
@@ -52,7 +53,7 @@ const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? 
 const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
 const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
 const ROOM_TTL_MS = numEnv("KOZA_ROOM_TTL_MS", 60 * 60 * 1000) || 60 * 60 * 1000;
-const MAX_FILES_PER_ROOM = 12;
+const MAX_FILES_PER_ROOM = contract.maxFilesPerRoom;
 const MAX_LANES_PER_ROLE = 8;
 
 /* How many reverse proxies sit in front of this process and append to
@@ -170,43 +171,10 @@ function saveDbSync() {
 }
 
 /* ── ids, hashing, validation ───────────────────────────────────────── */
-const SLUG_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"; // 32 chars (256 % 32 === 0)
+const SLUG_ALPHABET = contract.slugAlphabet;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0)
-const SLUG_RE = /^[a-z0-9_-]{3,32}$/;
-
-const RESERVED = new Set([
-  "www",
-  "api",
-  "admin",
-  "app",
-  "mail",
-  "blog",
-  "status",
-  "docs",
-  "help",
-  "health",
-  "healthz",
-  "policy",
-  "login",
-  "signup",
-  "dashboard",
-  "beta",
-  "about",
-  "terms",
-  "privacy",
-  "abuse",
-  "report",
-  "box",
-  "r",
-  "room",
-  "signal",
-  "stream",
-  "self-host",
-  "favicon.ico",
-  "robots.txt",
-  "_next",
-  "static",
-]);
+const SLUG_RE = new RegExp(contract.slugPattern);
+const RESERVED = new Set(contract.reservedSlugs);
 
 function randomFrom(alphabet, len) {
   const bytes = crypto.randomBytes(len);
@@ -244,24 +212,13 @@ async function verifyPass(stored, pw) {
   return safeEqual(stored.hash, hashed);
 }
 
-const MAX_URL_LENGTH = 2048;
+const MAX_URL_LENGTH = contract.maxUrlLength;
 
 /* Any app scheme is allowed (happ://, tg://, steam://, mailto:, …) except the
  * ones a browser would execute or resolve locally. */
-const BLOCKED_SCHEMES = new Set([
-  "javascript:",
-  "vbscript:",
-  "data:",
-  "blob:",
-  "file:",
-  "filesystem:",
-  "about:",
-  "view-source:",
-  "chrome:",
-  "edge:",
-]);
+const BLOCKED_SCHEMES = new Set(contract.blockedSchemes);
 const SCHEME_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BARE_SCHEME_RE = /^(mailto|tel|sms|magnet|geo):/i;
+const BARE_SCHEME_RE = new RegExp(`^(${contract.bareSchemes.join("|")}):`, "i");
 
 const isWebUrl = (u) => u.protocol === "http:" || u.protocol === "https:";
 
