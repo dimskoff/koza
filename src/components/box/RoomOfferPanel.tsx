@@ -21,8 +21,21 @@ export function RoomOfferPanel({ session, view, offer }: {
   const single = offer.files.length === 1;
   const canSaveToDisk = single && view.canWrite;
   const unlocking = view.stage === "unlocking";
+  const directUnavailable = offer.directOnly && hydrated && !canDirect;
+  const ready = !directUnavailable && !offer.locked && !offer.reserved && offer.online;
+  const relayNoteId = directOnly ? undefined : "box-receiver-transport-note";
 
   const expires = new Date(offer.expiresAt);
+  const localTime = expires.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const expiryLabel = expires.toDateString() === new Date().toDateString()
+    ? localTime
+    : `${expires.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${localTime}`;
+  const expiry = (
+    <span className="inline-flex items-center gap-1.5 text-[13px] leading-5 text-[var(--kz-ash)]">
+      <Clock3 className="size-4 shrink-0 text-[var(--kz-smoke)]" aria-hidden />
+      <span>Expires <time dateTime={expires.toISOString()} title={expires.toLocaleString()}>{expiryLabel}</time></span>
+    </span>
+  );
   const bytes = prettySize(offer.totalBytes);
 
   return (
@@ -49,18 +62,9 @@ export function RoomOfferPanel({ session, view, offer }: {
             ))}
           </ul>
         )}
-        <p className="mt-3 flex items-start gap-2 text-[13px] leading-5 text-[var(--kz-ash)]">
-          <Clock3 className="mt-0.5 size-4 shrink-0 text-[var(--kz-smoke)]" aria-hidden />
-          <span>
-            Transfers stop at{" "}
-            <time dateTime={expires.toISOString()} title={expires.toLocaleString()}>
-              {expires.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })},{" "}
-              {expires.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
-            </time>
-          </span>
-        </p>
+        {!ready && <p className="mt-3">{expiry}</p>}
       </div>
-      {offer.directOnly && hydrated && !canDirect ? (
+      {directUnavailable ? (
         <p role="alert" className="border-t border-[var(--kz-hairline)] pt-4 text-sm leading-relaxed text-[var(--kz-ash)]">
           This room requires a direct WebRTC connection. Open it in a browser with WebRTC support. No file data was relayed.
         </p>
@@ -103,37 +107,43 @@ export function RoomOfferPanel({ session, view, offer }: {
         </form>
       ) : (
         <>
-          <div className="space-y-1 border-t border-[var(--kz-hairline)] pt-3">
-            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4 text-[15px] font-medium">
-              Direct connections only
-              <input type="checkbox" className={boxSwitchClass} checked={directOnly}
-                disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
-                aria-describedby="box-receiver-transport-note"
-                onChange={(e) => setDirectOnly(e.target.checked)} />
-            </label>
-            <p id="box-receiver-transport-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
-              {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
-                : directOnly ? "No relay. The transfer stops if a direct connection is unavailable."
-                : "By receiving, you allow a relay to carry file data if a direct connection is unavailable."}
-            </p>
+          <div className="border-t border-[var(--kz-hairline)] pt-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              {expiry}
+              <label className="ms-auto flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium has-disabled:cursor-default">
+                Direct only
+                <input type="checkbox" className={boxSwitchClass} checked={directOnly}
+                  disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
+                  aria-describedby={relayNoteId}
+                  onChange={(e) => setDirectOnly(e.target.checked)} />
+              </label>
+            </div>
+            {relayNoteId && (
+              <p id={relayNoteId} className="text-[13px] leading-5 text-[var(--kz-ash)]">
+                {hydrated && !canDirect ? "Receiving sends file data through a relay."
+                  : "Receiving allows a relay to carry file data if needed."}
+              </p>
+            )}
           </div>
           <div>
             <button type="button" data-testid="box-receive" onClick={() => void session.start("review", directOnly)}
-              aria-describedby="box-receiver-transport-note box-review-note"
+              aria-describedby={relayNoteId ? `${relayNoteId} box-review-note` : "box-review-note"}
               className="kz-cta flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-[15px]">
               <Download className="size-[18px] shrink-0" aria-hidden />
               {single ? "Receive file" : "Receive files"}
             </button>
-            <p id="box-review-note" className="mt-2 text-[13px] leading-5 text-[var(--kz-ash)]">
-              Receive here, then save after verification. Large files may exceed browser storage.
-            </p>
-            {canSaveToDisk && (
-              <button type="button" data-testid="box-save-disk" onClick={() => void session.start("disk", directOnly)}
-                aria-describedby="box-receiver-transport-note"
-                className="inline-flex min-h-11 cursor-pointer items-center rounded-md text-[13px] text-[var(--kz-ash)] underline decoration-[var(--kz-smoke)] underline-offset-4 hover:text-[var(--kz-mist)]">
-                Save directly to disk instead
-              </button>
-            )}
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3">
+              <p id="box-review-note" className="py-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+                Review here, then save.
+              </p>
+              {canSaveToDisk && (
+                <button type="button" data-testid="box-save-disk" onClick={() => void session.start("disk", directOnly)}
+                  aria-describedby={relayNoteId}
+                  className="inline-flex min-h-11 cursor-pointer items-center rounded-md text-[13px] text-[var(--kz-ash)] underline decoration-[var(--kz-smoke)] underline-offset-4 hover:text-[var(--kz-mist)]">
+                  Save to disk
+                </button>
+              )}
+            </div>
           </div>
         </>
       )}

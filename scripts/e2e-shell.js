@@ -29,27 +29,34 @@ async function main() {
       await title.waitFor();
       await page.locator(".kz-veil").waitFor({ state: "detached" });
       await page.evaluate(() => globalThis.document.fonts.ready.then(() => true));
-      const home = siteNav.getByRole("link", { name: / home$/ });
-      assert.equal(await home.getAttribute("aria-current"), "true");
-      assert.equal(new URL(await home.getAttribute("href")).origin, expectedOrigin);
+      const current = product(expectedOrigin === box ? "Box" : "Links");
+      assert.equal(await current.getAttribute("aria-current"), "true");
+      assert.equal(new URL(await current.getAttribute("href")).origin, expectedOrigin);
+      assert.equal(await siteNav.locator("[aria-current]").count(), 1);
       assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
       assert.ok(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), "Horizontal overflow");
       const heading = await title.boundingBox();
       const bounds = await action.boundingBox();
       const { width, height } = page.viewportSize();
       assert.ok(heading.y < height * 0.39, "Heading is too far down the page");
-      const [nav, card, footer] = await Promise.all([
-        siteNav.boundingBox(),
+      const [header, card, footer, linksTab, boxTab, available] = await Promise.all([
+        page.getByRole("banner").locator(":scope > div").boundingBox(),
         page.locator("main .kz-container").first().boundingBox(),
         page.getByRole("navigation", { name: "About Koza" }).boundingBox(),
+        product("Links").boundingBox(),
+        product("Box").boundingBox(),
+        page.locator(".kz-root").evaluate((root) => root.getBoundingClientRect().width),
       ]);
-      for (const column of [card, footer]) {
-        assert.ok(Math.abs(nav.x - column.x) <= 1 && Math.abs(nav.width - column.width) <= 1,
-          "The header, card, and footer should have the same edges");
-      }
+      const headerGutters = width >= 640 ? 64 : 32;
+      assert.equal(header.width, Math.min(1024, available - headerGutters), "The original segmented header uses its own width");
+      assert.ok(Math.abs(centerY(linksTab) - centerY(boxTab)) < 1 &&
+        linksTab.x + linksTab.width <= boxTab.x && boxTab.x + boxTab.width <= header.x + header.width,
+      "Both product links fit on one row");
+      assert.ok(Math.abs(card.x - footer.x) <= 1 && Math.abs(card.width - footer.width) <= 1,
+        "The compact main and footer columns stay aligned");
       if (width >= 640) assert.equal(card.width, 576, "Keep the original compact column");
       if (width === 1681 && expectedOrigin === links) {
-        assert.ok(card.y > 394 && card.y < 438, "The desktop form should sit in its original vertical band");
+        assert.ok(Math.abs(card.y - 416.75) <= 1, "Restoring the header must not move the desktop form");
       }
       assert.ok(bounds.y >= heading.y + heading.height && bounds.y + bounds.height <= page.viewportSize().height,
         "Primary action should be below the headline and visible without scrolling");
@@ -85,7 +92,7 @@ async function main() {
       await page.getByLabel("Destination URL to shorten").waitFor();
     }
     assert.deepEqual(unexpected, []);
-    console.log("PASS: compact shell alignment, original shortener placement and product switch at 320/800/1681px (" + engine + ")");
+    console.log("PASS: segmented header, unchanged compact form placement and product switch at 320/800/1681px (" + engine + ")");
   } finally {
     await browser.close();
   }

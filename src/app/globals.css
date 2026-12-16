@@ -191,12 +191,6 @@
   max-width: var(--kz-content-width);
 }
 
-.kz-nav {
-  border: 1px solid var(--kz-hairline);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 2%);
-}
-
 /* Place the entry points where they were in the compact layout, independent
    of how many links the browser restores or how many options are expanded.
    Keep the content and footer in flow instead of overlaying long history. */
@@ -237,6 +231,46 @@
 
 @media (max-height: 500px) {
   .kz-main { padding-top: 1rem; padding-bottom: 1rem; }
+}
+
+.kz-switcher {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 3px;
+  background: rgb(255 255 255 / 3%);
+  border: 1px solid var(--kz-hairline);
+  border-radius: 14px;
+}
+
+.kz-switcher a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  min-height: 36px;
+  color: var(--kz-smoke);
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 10px;
+  transition: color .16s ease, background .16s ease;
+}
+
+.kz-switcher a:hover { color: var(--kz-mist); }
+
+.kz-switcher a[aria-current] {
+  background: var(--kz-graphite);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%), 0 1px 3px rgb(0 0 0 / 20%);
+  color: var(--kz-mist);
+}
+
+.kz-switcher a[aria-current] svg { color: var(--kz-coral); }
+@media (max-width: 460px) {
+  .kz-switcher a { padding: 0 10px; font-size: 13px; }
+}
+@media (pointer: coarse) {
+  .kz-switcher a { min-height: 44px; }
 }
 
 .kz-edge {
@@ -385,6 +419,7 @@ html[data-arrive] .kz-veil-content {
   :is(.kz-inset, .kz-input-group) > :is(input, textarea, select):focus-visible {
     outline: 2px solid Highlight !important;
   }
+  .kz-switcher a[aria-current] { outline: 1px solid Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {

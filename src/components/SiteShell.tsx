@@ -3,18 +3,19 @@
 
 import { SUBPAGE_PATH } from "@/lib/pages";
 import { getSite } from "@/lib/site";
-import { ArrowUpRight, LoaderCircle } from "lucide-react";
+import { Box, Link2 } from "lucide-react";
 import { BoxMark, LinkMark } from "./marks";
 import { GithubLink } from "./GithubLink";
 import { getProductUrl, onNavClick, prefetchProduct, useProductTransition, type ProductMode } from "./transition";
 
-/** Tint only the part of the actual public hostname that identifies Box. */
+/** Tint only the part of the actual public hostname that identifies Box.
+ * An unrelated custom Box domain must not inherit a made-up prefix. */
 function Wordmark({ host, base }: { host: string; base: string }) {
   const subdomain = host.endsWith(`.${base}`) ? host.slice(0, -base.length) : "";
   const name = host.slice(subdomain.length);
   const dot = name.lastIndexOf(".");
   return (
-    <span className="kz-mono min-w-0 truncate text-sm font-medium tracking-tight">
+    <span className="min-w-0 truncate text-[17px] font-semibold tracking-[-0.035em] sm:text-xl">
       <span className="text-[var(--kz-coral)]">{subdomain}</span>
       {dot < 0 ? name : (
         <>
@@ -29,44 +30,45 @@ export function SiteNav({ product }: { product: ProductMode }) {
   const site = getSite();
   const target = useProductTransition();
   const current = target === "box" || target === "url" ? target : product;
-  const other = product === "box" ? "url" : "box";
   const host = product === "box" ? site.boxHost : site.host;
   const shown = current === "box" ? site.boxHost : site.host;
-  const switching = current !== product;
 
+  // Keep the compact page’s vertical slot while restoring the previous switcher alignment.
   return (
-    <header className="px-4 pt-4 sm:pt-[18px]">
-      <nav className="kz-container kz-nav mx-auto flex min-h-[50px] items-center justify-between gap-2 pl-3 pr-1.5 sm:pl-4"
-        aria-label="Products">
+    <header className="h-[66px] shrink-0 px-4 sm:h-[68px] sm:px-8">
+      <div className="mx-auto flex min-h-16 w-full max-w-5xl items-center justify-between gap-3 sm:min-h-20">
         <a
           href={getProductUrl(product)}
           onClick={onNavClick(product)}
-          className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg"
+          className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg"
           aria-label={`${host} home`}
-          aria-current="true"
           title={host}
         >
           <span className="shrink-0">
-            {current === "box" ? <BoxMark size={20} /> : <LinkMark size={20} />}
+            {current === "box" ? <BoxMark size={28} /> : <LinkMark size={25} />}
           </span>
           <Wordmark host={shown} base={site.host} />
         </a>
-        <a
-          href={getProductUrl(other)}
-          onClick={onNavClick(other)}
-          onMouseEnter={() => prefetchProduct(other)}
-          onFocus={() => prefetchProduct(other)}
-          className="group flex min-h-11 min-w-[76px] shrink-0 items-center justify-center rounded-[10px]"
-          aria-label={other === "box" ? "Box" : "Links"}
-          title={other === "box" ? site.boxHost : site.host}
-        >
-          <span className="kz-neutral-btn flex min-h-8 w-full items-center justify-center gap-1.5 px-2 text-xs group-hover:brightness-95">
-            {other === "box" ? "box" : "url"}
-            {switching ? <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
-              : <ArrowUpRight className="size-3" aria-hidden="true" />}
-          </span>
-        </a>
-      </nav>
+        <nav className="kz-switcher" aria-label="Products">
+          {(["url", "box"] as const).map((mode) => {
+            const Icon = mode === "box" ? Box : Link2;
+            return (
+              <a
+                key={mode}
+                href={getProductUrl(mode)}
+                onClick={onNavClick(mode)}
+                onMouseEnter={() => prefetchProduct(mode)}
+                onFocus={() => prefetchProduct(mode)}
+                aria-current={current === mode ? "true" : undefined}
+                title={mode === "box" ? site.boxHost : site.host}
+              >
+                <Icon className="hidden size-4 min-[400px]:block" aria-hidden="true" />
+                {mode === "box" ? "Box" : "Links"}
+              </a>
+            );
+          })}
+        </nav>
+      </div>
     </header>
   );
 }
