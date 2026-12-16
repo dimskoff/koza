@@ -57,7 +57,10 @@ const BOX_HOST = env("KOZA_BOX_HOST", `box.${HOST}`).toLowerCase();
 const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? "http" : "https";
 const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
 const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
-const ROOM_TTL_MS = numEnv("KOZA_ROOM_TTL_MS", 60 * 60 * 1000) || 60 * 60 * 1000;
+const DEFAULT_TTL = 60 * 60 * 1000;
+const configuredTTL = numEnv("KOZA_ROOM_TTL_MS", DEFAULT_TTL);
+const ROOM_TTL_MS = Number.isSafeInteger(configuredTTL) && configuredTTL > 0 &&
+  Number.isFinite(new Date(Date.now() + configuredTTL).getTime()) ? configuredTTL : DEFAULT_TTL;
 
 /* How many reverse proxies sit in front of this process and append to
  * X-Forwarded-For (Traefik/Caddy = 1). 0 = ignore the header entirely. */
@@ -138,7 +141,6 @@ function saveDb() {
 }
 
 /* ── ids, hashing, validation ───────────────────────────────────────── */
-const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0)
 const SLUG_RE = new RegExp(contract.slugPattern);
 const RESERVED = new Set(contract.reservedSlugs);
 
@@ -347,7 +349,7 @@ const rooms = createRooms({
   },
   allowRate, config: contract,
   ttl: ROOM_TTL_MS, origin: boxOriginOf(), hashPass, verifyPass, newSalt, safeEqual,
-  newCode: () => randomFrom(CODE_ALPHABET, 6), HttpError,
+  newCode: () => randomFrom(contract.roomCodeAlphabet, contract.roomCodeLength), HttpError,
 });
 
 const streams = createStreamRelay({
@@ -464,9 +466,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, req, 200, {
         name: "koza api",
         version: VERSION,
+        room_ttl_ms: ROOM_TTL_MS,
         base_url: `${origin}/api/v1`,
-        description:
-          "Short links and hybrid P2P + Turbo binary file lines. Zero disk storage.",
+        description: "Short links and browser transfers. Metadata persists; file contents are not stored by the API.",
         docs: `${origin}/docs`,
         endpoints: {
           shortener: {

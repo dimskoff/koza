@@ -29,3 +29,14 @@ test("each TURN credential has an independent identity and signed expiry", async
   assert.match(a.username, /^\d+:[a-f0-9]{24}$/);
   assert.equal(crypto.createHmac("sha1", secret).update(a.username).digest("base64"), a.credential);
 });
+
+test("the API index and the room offer agree on the configured lifetime and code format", async (t) => {
+  const contract = require("../contract.json");
+  const { call, post } = await startBox(t, { KOZA_ROOM_TTL_MS: "123456" });
+  const info = await (await call("")).json();
+  assert.equal(info.room_ttl_ms, 123456);
+  const { room } = await (await post("box/rooms", { files: [{ name: "sample", size: 0 }] })).json();
+  assert.equal(Date.parse(room.expires_at) - Date.parse(room.created_at), info.room_ttl_ms);
+  assert.equal(room.code.length, contract.roomCodeLength);
+  assert.ok([...room.code].every((letter) => contract.roomCodeAlphabet.includes(letter)));
+});
