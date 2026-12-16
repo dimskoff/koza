@@ -1,15 +1,12 @@
-# koza — self-hosted stack
-#
-#   cp .env.example .env            # then edit it
-#   docker compose up -d --build                    # web :3000 + api :8787
-#   docker compose --profile proxy up -d --build    # + Caddy with automatic HTTPS
-#   docker compose --profile turn  up -d --build    # + coturn relay
-#
-# For Dokploy / Traefik use infra/dokploy-compose.yml instead.
+# Self-hosted Koza. The production file does not publish internal HTTP ports.
+# Local: docker compose up -d --build (includes docker-compose.override.yml).
+# HTTPS: docker compose -f docker-compose.yml --profile proxy up -d --build.
+# Add --profile turn to enable the optional relay after configuring its secret.
+# For Dokploy / Traefik see infra/dokploy-compose.yml.
 
 x-koza-env: &koza-env
-  KOZA_HOST: ${KOZA_HOST:-localhost:3000}
-  KOZA_BOX_HOST: ${KOZA_BOX_HOST:-box.localhost:3000}
+  KOZA_HOST: ${KOZA_HOST:-localhost:${KOZA_WEB_PORT:-3000}}
+  KOZA_BOX_HOST: ${KOZA_BOX_HOST:-box.${KOZA_HOST:-localhost:${KOZA_WEB_PORT:-3000}}}
   KOZA_BASE_URL: ${KOZA_BASE_URL:-}
   KOZA_BOX_URL: ${KOZA_BOX_URL:-}
 
@@ -17,12 +14,14 @@ services:
   web:
     build: .
     restart: unless-stopped
-    ports:
-      - "${KOZA_WEB_PORT:-3000}:3000"
     environment:
       <<: *koza-env
       KOZA_API_URL: http://api:8787
+      KOZA_API_PORT: ${KOZA_API_PORT:-8787}
       KOZA_SIGNAL_URL: ${KOZA_SIGNAL_URL:-}
+      KOZA_LOCAL_ICE_ONLY: ${KOZA_LOCAL_ICE_ONLY:-0}
+      KOZA_STUN_URLS: ${KOZA_STUN_URLS-stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      KOZA_EXTERNAL_ASSETS: ${KOZA_EXTERNAL_ASSETS:-0}
       KOZA_REPO_URL: ${KOZA_REPO_URL:-}
     depends_on:
       api:
@@ -31,13 +30,10 @@ services:
   api:
     build: ./server
     restart: unless-stopped
-    ports:
-      # exposed so browsers can reach /signal directly when no proxy is used
-      - "${KOZA_API_PORT:-8787}:8787"
     environment:
       <<: *koza-env
       KOZA_ADMIN_KEY: ${KOZA_ADMIN_KEY:-}
-      KOZA_TRUST_PROXY: ${KOZA_TRUST_PROXY:-1}
+      KOZA_TRUST_PROXY: ${KOZA_TRUST_PROXY:-0}
       KOZA_CORS_ORIGINS: ${KOZA_CORS_ORIGINS:-}
       KOZA_BLOCKED_DOMAINS: ${KOZA_BLOCKED_DOMAINS:-}
       KOZA_SAFE_BROWSING_KEY: ${KOZA_SAFE_BROWSING_KEY:-}
@@ -55,15 +51,13 @@ services:
     profiles: ["turn"]
     restart: unless-stopped
     network_mode: host
+    tmpfs: [/tmp]
     volumes:
       - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
-    # secret is written into a private config at start, so it never appears in
-    # the process list (`ps`) as a command-line argument
-    entrypoint:
-      - sh
-      - -c
-      - 'umask 077 && { cat /etc/coturn/turnserver.conf; printf "static-auth-secret=%s\nrealm=%s\n" "$$KOZA_TURN_SECRET" "$$KOZA_TURN_REALM"; } > /tmp/turnserver.conf && exec turnserver -c /tmp/turnserver.conf'
+      - ./infra/coturn/start.sh:/etc/coturn/start-koza.sh:ro
+    entrypoint: ["sh", "/etc/coturn/start-koza.sh"]
     environment:
+      KOZA_TURN_EXTERNAL_IP: ${KOZA_TURN_EXTERNAL_IP:-}
       KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
       KOZA_TURN_REALM: ${KOZA_HOST:-localhost}
 
@@ -79,7 +73,7 @@ services:
       - "443:443/udp"
     environment:
       KOZA_HOST: ${KOZA_HOST:-localhost}
-      KOZA_BOX_HOST: ${KOZA_BOX_HOST:-box.localhost}
+      KOZA_BOX_HOST: ${KOZA_BOX_HOST:-box.${KOZA_HOST:-localhost}}
     volumes:
       - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

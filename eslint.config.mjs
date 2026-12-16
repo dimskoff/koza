@@ -24,7 +24,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["server/**/*.js", "scripts/**/*.{js,mjs}", "cli/**/*.mjs", "*.mjs"],
+    files: ["server/**/*.{js,cjs,mjs}", "scripts/**/*.{js,mjs,cjs}", "cli/**/*.mjs", "*.mjs"],
     languageOptions: { globals: globals.node },
     rules: {
       ...js.configs.recommended.rules,

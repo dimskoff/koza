@@ -1,15 +1,17 @@
 # koza web — Next.js standalone image
 # build:  docker build -t koza-web .
-FROM oven/bun:1.2-alpine AS build
+FROM oven/bun:1.3.14-alpine AS bun
+FROM node:22-alpine AS build
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --ignore-scripts
 
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_OPTIONS="--max-old-space-size=2048"
-RUN bun run build
+RUN npm run build
 
 FROM node:22-alpine AS runner
 WORKDIR /app
@@ -22,8 +24,6 @@ ENV NODE_ENV=production \
 RUN addgroup -S koza && adduser -S koza -G koza
 
 COPY --from=build --chown=koza:koza /app/.next/standalone ./
-COPY --from=build --chown=koza:koza /app/.next/static ./.next/static
-COPY --from=build --chown=koza:koza /app/public ./public
 
 USER koza
 EXPOSE 3000
