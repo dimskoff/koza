@@ -19,15 +19,28 @@ const CRC_TABLE = (() => {
   return t;
 })();
 
-async function crc32(blob: Blob): Promise<number> {
+export interface ZipEntry { name: string; blob: Blob }
+export interface ZipOptions {
+  signal?: AbortSignal;
+  onProgress?(fraction: number): void;
+}
+
+async function crc32(blob: Blob, consumed: (delta: number) => void, signal?: AbortSignal): Promise<number> {
   let crc = 0xffffffff;
   const reader = blob.stream().getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    for (let i = 0; i < value.length; i++) {
-      crc = CRC_TABLE[(crc ^ value[i]) & 0xff] ^ (crc >>> 8);
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (let i = 0; i < value.length; i++) {
+        crc = CRC_TABLE[(crc ^ value[i]) & 0xff] ^ (crc >>> 8);
+      }
+      consumed(value.length);
     }
+  } finally {
+    if (signal?.aborted) await reader.cancel();
+    reader.releaseLock();
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
@@ -39,25 +52,53 @@ function dosDateTime(d: Date): { time: number; date: number } {
   };
 }
 
-/* "a.txt", "a.txt" → "a.txt", "a (1).txt" */
-function uniqueNames(names: string[]): string[] {
-  const seen = new Map<string, number>();
+// Compare the names actually written, not the originals. Use portable names
+// on case-insensitive, Unicode-normalizing and Windows filesystems.
+export function uniqueNames(names: string[]): string[] {
+  const used = new Set<string>();
+  const encoder = new TextEncoder();
   return names.map((raw) => {
-    const name = raw.replace(/[\\/]/g, "_") || "file";
-    const n = seen.get(name) ?? 0;
-    seen.set(name, n + 1);
-    if (n === 0) return name;
+    let name = Array.from(raw.normalize("NFC"), (c) =>
+      c.charCodeAt(0) < 32 || /[<>:"/\\|?*]/.test(c) ? "_" : c,
+    ).join("").trim().replace(/[. ]+$/, "") || "file";
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = "_" + name;
     const dot = name.lastIndexOf(".");
-    return dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+    const ext = dot > 0 && name.length - dot <= 32 ? name.slice(dot) : "";
+    const stem = Array.from(ext ? name.slice(0, dot) : name);
+    for (let n = 0; ; n++) {
+      const suffix = n ? " (" + n + ")" + ext : ext;
+      while (stem.length && encoder.encode(stem.join("") + suffix).length > 255) stem.pop();
+      const candidate = (stem.join("") || "file") + suffix;
+      const key = candidate.toLowerCase().normalize("NFC");
+      if (!used.has(key)) {
+        used.add(key);
+        return candidate;
+      }
+    }
   });
 }
 
-export function canZip(files: { blob: Blob }[]): boolean {
-  const total = files.reduce((a, f) => a + f.blob.size, 0);
-  return files.length > 0 && total < ZIP_LIMIT - 1024 * 1024;
+export function canZip(files: readonly { blob: Blob }[]): boolean {
+  // Classic ZIP: two headers and two UTF-8 filenames (<=255 bytes) per entry.
+  const total = files.reduce((a, f) => a + f.blob.size + 30 + 46 + 2 * 255, 22);
+  return files.length > 0 && files.length < 65535 && total < ZIP_LIMIT;
 }
 
-export async function buildZip(files: { name: string; blob: Blob }[]): Promise<Blob> {
+export async function buildZip(files: readonly ZipEntry[], options: ZipOptions = {}): Promise<Blob> {
+  const { signal, onProgress } = options;
+  signal?.throwIfAborted();
+  if (!canZip(files)) throw new Error("Too large for a classic ZIP archive.");
+  const total = files.reduce((n, file) => n + file.blob.size, 0);
+  let read = 0;
+  let previous = 0;
+  const consumed = (delta: number) => {
+    read += delta;
+    const fraction = read / total;
+    if (fraction - previous >= 0.01) {
+      previous = fraction;
+      onProgress?.(fraction);
+    }
+  };
   const enc = new TextEncoder();
   const names = uniqueNames(files.map((f) => f.name));
   const { time, date } = dosDateTime(new Date());
@@ -68,7 +109,8 @@ export async function buildZip(files: { name: string; blob: Blob }[]): Promise<B
   for (let i = 0; i < files.length; i++) {
     const nameBytes = new Uint8Array(enc.encode(names[i]));
     const { blob } = files[i];
-    const crc = await crc32(blob);
+    const crc = await crc32(blob, consumed, signal);
+    signal?.throwIfAborted();
     const size = blob.size;
 
     const local = new DataView(new ArrayBuffer(30));
@@ -114,5 +156,6 @@ export async function buildZip(files: { name: string; blob: Blob }[]): Promise<B
   end.setUint32(12, cdSize, true);
   end.setUint32(16, offset, true);
 
+  onProgress?.(1);
   return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { crc32 } from "node:zlib";
+import { buildZip, uniqueNames } from "../src/components/box/zip.ts";
 import test from "node:test";
 import { SpeedMeter } from "../src/components/box/transfer-metrics.ts";
 import {
@@ -15,6 +17,41 @@ import {
 
 const checksum = (data) => "sha256-v1:" + createHash("sha256").update(data).digest("hex");
 const noop = () => {};
+
+test("ZIP entries have disjoint portable names, correct offsets, contents and CRC", async () => {
+  const names = ["a.txt", "a.txt", "a (1).txt", "A.TXT", "ä.txt", "a\u0308.txt", "con.txt", "../", "x".repeat(255), "x".repeat(255)];
+  const entries = names.map((name, i) => ({ name, blob: new Blob(["payload " + i]) }));
+  const expected = uniqueNames(names);
+  assert.equal(new Set(expected.map((s) => s.normalize("NFC").toLowerCase())).size, names.length);
+  assert.equal(expected[0], "a.txt");
+  assert.equal(expected[1], "a (1).txt");
+  const bytes = Buffer.from(await (await buildZip(entries)).arrayBuffer());
+  const end = bytes.length - 22;
+  assert.equal(bytes.readUInt32LE(end), 0x06054b50);
+  assert.equal(bytes.readUInt16LE(end + 10), names.length);
+  let at = bytes.readUInt32LE(end + 16);
+  for (let i = 0; i < names.length; i++) {
+    assert.equal(bytes.readUInt32LE(at), 0x02014b50);
+    const length = bytes.readUInt16LE(at + 28);
+    assert.ok(length <= 255);
+    assert.equal(bytes.toString("utf8", at + 46, at + 46 + length), expected[i]);
+    const local = bytes.readUInt32LE(at + 42);
+    assert.equal(bytes.readUInt32LE(local), 0x04034b50);
+    const start = local + 30 + length;
+    const data = bytes.subarray(start, start + bytes.readUInt32LE(at + 24));
+    assert.equal(data.toString(), "payload " + i);
+    assert.equal(crc32(data), bytes.readUInt32LE(at + 16));
+    at += 46 + length;
+  }
+  assert.equal(at, end);
+});
+
+test("ZIP cancellation interrupts a partial read and returns no download", async () => {
+  const abort = new AbortController();
+  await assert.rejects(buildZip([{ name: "test.bin", blob: new Blob([new Uint8Array(2 ** 20)]) }], {
+    signal: abort.signal, onProgress: () => abort.abort(),
+  }), { name: "AbortError" });
+});
 
 test("speed uses useful progress, drops to zero after idle and excludes preflight time", () => {
   const meter = new SpeedMeter();
