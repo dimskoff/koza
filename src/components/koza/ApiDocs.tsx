@@ -2,7 +2,9 @@
 "use client";
 
 import { KozaToaster } from "../KozaToaster";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { copyText } from "@/lib/clipboard";
+import samples from "@/lib/api-samples.json";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Copy, Terminal } from "lucide-react";
 import { toast } from "sonner";
@@ -23,113 +25,74 @@ interface Endpoint {
 
 const SITE = getSite();
 const BASE = `${SITE.baseUrl}/api/v1`;
+const curl = "curl --fail-with-body --silent --show-error";
+const format = (data: unknown) => JSON.stringify(data, null, 2);
+const post = (path: string, data: unknown) =>
+  `${curl} "${BASE}${path}" \\\n  -H 'content-type: application/json' \\\n  --data '${JSON.stringify(data)}'`;
 
 const SHORTENER: Endpoint[] = [
   {
-    id: "shorten",
-    method: "POST",
-    path: "/shorten",
-    summary: "Create a short link",
-    request: `curl -X POST ${BASE}/shorten \\
-  -H "content-type: application/json" \\
-  -d '{"url": "https://github.com/dimskoff/koza", "slug": "gh", "password": "secret"}'`,
-    response: `{
-  "link": {
-    "slug": "gh",
-    "url": "https://github.com/dimskoff/koza",
-    "short_url": "${SITE.baseUrl}/gh",
-    "password": true,
-    "clicks": 0,
-    "created_at": "2026-11-09T12:00:00.000Z"
-  }
-}`,
+    id: "shorten", method: "POST", path: "/shorten", summary: "Create a protected link",
+    request: post("/shorten", samples.shorten),
+    response: format({ link: { slug: samples.shorten.slug, url: samples.shorten.url,
+      short_url: SITE.baseUrl + "/" + samples.shorten.slug, password: true, clicks: 0 } }),
     status: "201",
   },
   {
-    id: "link-get",
-    method: "GET",
-    path: "/links/{slug}",
-    summary: "Inspect link metadata",
-    request: `curl ${BASE}/links/gh`,
-    response: `{
-  "link": {
-    "slug": "gh",
-    "url": null,
-    "short_url": "${SITE.baseUrl}/gh",
-    "password": true,
-    "clicks": 14,
-    "created_at": "2026-11-09T12:00:00.000Z"
-  }
-}`,
+    id: "link-get", method: "GET", path: "/links/{slug}", summary: "Inspect link metadata",
+    request: `${curl} "${BASE}/links/${samples.shorten.slug}"`,
+    response: format({ link: { slug: samples.shorten.slug, url: null, password: true, clicks: 0 } }),
     status: "200",
   },
   {
-    id: "link-unlock",
-    method: "POST",
-    path: "/links/{slug}/unlock",
-    summary: "Unlock password-protected link",
-    request: `curl -X POST ${BASE}/links/gh/unlock \\
-  -H "content-type: application/json" \\
-  -d '{"password": "secret"}'`,
-    response: `{
-  "url": "https://github.com/dimskoff/koza",
-  "unlocked": true
-}`,
+    id: "link-unlock", method: "POST", path: "/links/{slug}/unlock", summary: "Unlock a simple password link",
+    request: post("/links/" + samples.shorten.slug + "/unlock", { password: samples.shorten.password }),
+    response: format({ url: samples.shorten.url, unlocked: true }),
+    status: "200",
+  },
+  {
+    id: "rules", method: "POST", path: "/shorten", summary: "Add a URL parameter rule",
+    request: post("/shorten", samples.rules),
+    response: format({ link: { slug: samples.rules.slug, rules: 1 } }),
+    status: "201",
+  },
+  {
+    id: "resolve", method: "POST", path: "/links/{slug}/resolve", summary: "Resolve a visitor’s rules",
+    request: post("/links/" + samples.rules.slug + "/resolve", samples.resolve),
+    response: format({ decision: { type: "redirect", url: samples.rules.rules[0].then.url } }),
     status: "200",
   },
 ];
 
+const sampleRoom = { code: "K7RXT5", url: SITE.boxUrl + "/r/K7RXT5", password: true,
+  transport: "auto", file_count: 1, total_size: samples.room.files[0].size };
 const BOX: Endpoint[] = [
   {
-    id: "room-create",
-    method: "POST",
-    path: "/box/rooms",
-    summary: "Open a P2P transfer room",
-    request: `curl -X POST ${BASE}/box/rooms \\
-  -H "content-type: application/json" \\
-  -d '{"files": [{"name": "archive.zip", "size": 4821900}], "password": "1234"}'`,
-    response: `{
-  "room": {
-    "code": "K7RXT5",
-    "url": "${SITE.boxUrl}/r/K7RXT5",
-    "password": true,
-    "fingerprint": "0A7E·BB82·CDC4·D3BB",
-    "files": [{ "name": "archive.zip", "size": 4821900 }],
-    "created_at": "2026-11-09T12:00:00.000Z",
-    "expires_at": "2026-11-09T13:00:00.000Z"
-  },
-  "sender_token": "9f1c8a...64e2"
-}`,
+    id: "room-create", method: "POST", path: "/box/rooms", summary: "Create a file offer",
+    request: `ROOM=$(${post("/box/rooms", samples.room)}) || exit 1
+CODE=$(printf '%s' "$ROOM" | node -pe 'JSON.parse(require("fs").readFileSync(0)).room.code')
+SENDER_TOKEN=$(printf '%s' "$ROOM" | node -pe 'JSON.parse(require("fs").readFileSync(0)).sender_token')
+printf '%s\\n' "$CODE"`,
+    response: format({ room: { ...sampleRoom, files: samples.room.files, expires_at: "2026-12-16T13:00:00.000Z" },
+      sender_token: "<keep private>" }),
     status: "201",
   },
   {
-    id: "room-get",
-    method: "GET",
-    path: "/box/rooms/{code}",
-    summary: "Get room manifest",
-    request: `curl ${BASE}/box/rooms/K7RXT5`,
-    response: `{
-  "room": {
-    "code": "K7RXT5",
-    "url": "${SITE.boxUrl}/r/K7RXT5",
-    "password": true,
-    "fingerprint": "0A7E·BB82·CDC4·D3BB",
-    "files": [{ "name": "archive.zip", "size": 4821900 }]
-  }
-}`,
+    id: "room-get", method: "GET", path: "/box/rooms/{code}", summary: "Inspect a locked offer",
+    request: `${curl} "${BASE}/box/rooms/$CODE"`,
+    response: format({ room: { ...sampleRoom, files: [], fingerprint: null } }),
     status: "200",
   },
   {
-    id: "room-delete",
-    method: "DELETE",
-    path: "/box/rooms/{code}",
-    summary: "Close a room",
-    request: `curl -X DELETE ${BASE}/box/rooms/K7RXT5 \\
-  -H "x-koza-token: 9f1c8a...64e2"`,
-    response: `{
-  "deleted": true,
-  "code": "K7RXT5"
-}`,
+    id: "room-unlock", method: "POST", path: "/box/rooms/{code}/unlock", summary: "Read a protected manifest",
+    request: post("/box/rooms/$CODE/unlock", { password: samples.room.password }),
+    response: format({ room: { ...sampleRoom, files: samples.room.files }, receiver_token: "<single-use>" }),
+    status: "200",
+  },
+  {
+    id: "room-delete", method: "DELETE", path: "/box/rooms/{code}", summary: "Close a room",
+    request: `${curl} -X DELETE "${BASE}/box/rooms/$CODE" \\\n  -H "x-koza-token: $SENDER_TOKEN"`,
+    response: format({ deleted: true, code: sampleRoom.code }),
     status: "200",
   },
 ];
@@ -158,18 +121,18 @@ function MethodBadge({ method }: { method: Endpoint["method"] }) {
 
 function CopyButton({ text, label = "Snippet" }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
     <button
       type="button"
-      onClick={() => {
-        navigator.clipboard?.writeText(text).then(
-          () => {
-            setDone(true);
-            toast.success(`${label} copied`);
-            window.setTimeout(() => setDone(false), 1400);
-          },
-          () => {},
-        );
+      onClick={async () => {
+        window.clearTimeout(timer.current);
+        setDone(false);
+        if (!await copyText(text)) return;
+        setDone(true);
+        toast.success(`${label} copied`);
+        timer.current = window.setTimeout(() => setDone(false), 1400);
       }}
       className="kz-ghost-btn flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--kz-hairline)] px-2 text-[11px] text-[var(--kz-ash)] hover:text-[var(--kz-mist)]"
       aria-label="Copy code"
@@ -324,7 +287,7 @@ export function ApiDocsContent() {
             .
           </h1>
           <p className="kz-mono mt-2 text-[12px] text-[var(--kz-smoke)]">
-            JSON over HTTPS · no API keys required
+            JSON over HTTP · admin actions require a key
           </p>
         </div>
 
@@ -338,6 +301,12 @@ export function ApiDocsContent() {
           </div>
           <CopyButton text={BASE} label="Base URL" />
         </div>
+
+        <p className="mt-4 text-sm leading-relaxed text-[var(--kz-ash)]">
+          Examples use Bash, curl and Node.js. Run them in order on a test instance.
+          Custom slugs must be unique; a second creation returns 409. Responses show selected fields.
+          Never put a password, sender token or admin key in the URL.
+        </p>
 
         {/* 01 Shortener */}
         <section className="mt-8">
@@ -359,6 +328,12 @@ export function ApiDocsContent() {
           </div>
         </section>
 
+        <p className="mt-4 text-sm leading-relaxed text-[var(--kz-ash)]">
+          A resolve decision can redirect, block, request a password or show a notice.
+          Send the returned token with the password, or with <code>confirm: true</code> only
+          after the visitor agrees. Reuse a single <code>visitId</code> UUID for retries of one opening.
+        </p>
+
         {/* 02 Box */}
         <section className="mt-8">
           <div className="mb-3 flex items-center justify-between px-1">
@@ -378,6 +353,11 @@ export function ApiDocsContent() {
             ))}
           </div>
         </section>
+        <p className="mt-4 text-sm leading-relaxed text-[var(--kz-ash)]">
+          A room stores an offer, not an uploaded file. The sender must stay connected.
+          WebSocket joins use the sender token or a one-time receiver token in the message body.
+          Use the <code>x-koza-token</code> header to close a room, or <code>x-koza-key</code> for admin actions.
+        </p>
     </>
   );
 }

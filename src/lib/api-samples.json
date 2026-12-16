@@ -1,0 +1,41 @@
+{
+  "shorten": {
+    "url": "https://github.com/dimskoff/koza",
+    "slug": "source-demo",
+    "requirePassword": true,
+    "password": "demo-password"
+  },
+  "rules": {
+    "url": "https://example.com/main",
+    "slug": "rule-demo",
+    "rules": [
+      {
+        "when": [
+          {
+            "field": "param",
+            "op": "is",
+            "key": "src",
+            "value": "guide"
+          }
+        ],
+        "then": {
+          "action": "redirect",
+          "url": "https://example.com/guide"
+        }
+      }
+    ]
+  },
+  "resolve": {
+    "query": "src=guide"
+  },
+  "room": {
+    "files": [
+      {
+        "name": "archive.zip",
+        "size": 4821900
+      }
+    ],
+    "password": "demo-password",
+    "transport": "auto"
+  }
+}
