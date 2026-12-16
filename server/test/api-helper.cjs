@@ -11,6 +11,17 @@ const { randomUUID } = require("node:crypto");
 // Only the child under test preloads this file. Tests send an IPC message
 // rather than SIGTERM because Windows force-terminates on child.kill().
 if (process.env.KOZA_TEST_CONTROL === "1" && process.send) {
+  if (process.env.KOZA_TEST_LEGACY_LOOPBACK === "1") {
+    // The audited predecessor has no bind-host setting. Isolate that test
+    // process without editing its source or changing app behavior otherwise.
+    const { Server } = require("node:http");
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function loopback(port, callback) {
+      if (port !== 0 || typeof callback !== "function") throw new Error("unsafe legacy fixture bind");
+      this.once("listening", () => process.send({ port: this.address().port }));
+      return listen.call(this, { host: "127.0.0.1", port }, callback);
+    };
+  }
   const sqlite = require("node:sqlite");
   let active;
   let histogram;
@@ -18,6 +29,12 @@ if (process.env.KOZA_TEST_CONTROL === "1" && process.send) {
     constructor(file) {
       super(file);
       active = this;
+    }
+    exec(sql) {
+      // Interrupt an uncommitted synthetic import, without breaking the
+      // production migration path or waiting on nondeterministic timing.
+      if (process.env.KOZA_TEST_INTERRUPT_IMPORT === "1" && sql === "COMMIT") process.exit(75);
+      return super.exec(sql);
     }
   };
   process.on("message", (action) => {
@@ -41,33 +58,50 @@ if (process.env.KOZA_TEST_CONTROL === "1" && process.send) {
 }
 
 function apiFixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "koza-api-test-"));
+  const tmp = fs.realpathSync(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(tmp, "koza-api-test-"));
   const admin = randomUUID();
   const children = new Set();
+  const inherited = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:KOZA_|E2E_|PORT$|HOSTNAME$|NODE_OPTIONS$)/i.test(name)));
 
   t.after(async () => {
     for (const child of children) await child.stop(true);
+    assertChildPath(dir, tmp);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  async function start(options = {}) {
-    const child = fork(path.resolve(__dirname, "../server.js"), [], {
+  function fixturePath(name) {
+    const absolute = fs.realpathSync(name);
+    const relative = path.relative(dir, absolute);
+    if (path.isAbsolute(relative) || relative.split(path.sep)[0] === "..") {
+      throw new Error("test path must stay in the fixture");
+    }
+    return absolute;
+  }
+
+  async function start(options = {}, { legacyFile } = {}) {
+    const data = fixturePath(options.KOZA_DATA_DIR ?? dir);
+    const entry = legacyFile ? fixturePath(legacyFile) : path.resolve(__dirname, "../server.js");
+    const child = fork(entry, [], {
       execArgv: ["--require", __filename],
       silent: true,
       windowsHide: true,
       env: {
-        ...process.env,
-        PORT: "0",
-        KOZA_BIND_HOST: "127.0.0.1",
-        KOZA_TEST_CONTROL: "1",
+        ...inherited,
         KOZA_HOST: "localhost",
         KOZA_ADMIN_KEY: admin,
         KOZA_SAFE_BROWSING_KEY: "",
         KOZA_GEO_LOOKUP: "0",
         KOZA_BLOCKED_DOMAINS: "",
-        KOZA_BLOCKLIST_FILE: path.join(dir, "blocklist.txt"),
-        KOZA_DATA_DIR: dir,
         ...options,
+        PORT: "0",
+        KOZA_BIND_HOST: "127.0.0.1",
+        KOZA_BLOCKLIST_FILE: path.join(data, "blocklist.txt"),
+        KOZA_TEST_CONTROL: "1",
+        KOZA_TEST_LEGACY_LOOPBACK: legacyFile ? "1" : "0",
+        KOZA_DATA_DIR: data,
+        ...(legacyFile && { NODE_PATH: path.dirname(path.dirname(require.resolve("ws/package.json"))) }),
       },
     });
     let logs = "";
@@ -97,14 +131,21 @@ function apiFixture(t) {
     children.add(api);
     const port = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Startup timeout: " + logs)), 15000);
-      child.on("exit", () => { clearTimeout(timer); reject(new Error("Startup failed: " + logs)); });
+      child.on("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error("Startup failed (" + (code ?? signal) + "): " + logs));
+      });
       child.stdout.on("data", (chunk) => {
         logs += chunk;
         const match = logs.match(/listening on :(\d+)/);
-        if (match) {
+        if (match && !legacyFile) {
           clearTimeout(timer);
           resolve(match[1]);
         }
+      });
+      if (legacyFile) child.once("message", ({ port: bound }) => {
+        clearTimeout(timer);
+        resolve(bound);
       });
     });
     api.url = "http://127.0.0.1:" + port;
@@ -127,6 +168,13 @@ function apiFixture(t) {
   }
 
   return { dir, admin, start };
+}
+
+function assertChildPath(directory, parent) {
+  if (fs.realpathSync(directory) !== directory || path.dirname(directory) !== parent ||
+      !path.basename(directory).startsWith("koza-api-test-")) {
+    throw new Error("refusing to remove a non-fixture directory");
+  }
 }
 
 module.exports = { apiFixture };
