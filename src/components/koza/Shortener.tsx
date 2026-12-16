@@ -628,7 +628,17 @@ export function Shortener() {
         </AnimatePresence>
       </fieldset>
 
-      <RulesModal open={rulesOpen} onClose={closeRules} rules={rules} onChange={setRules} />
+      <RulesModal
+        open={rulesOpen}
+        onClose={closeRules}
+        rules={rules}
+        globalPassword={passwordOn}
+        onChange={(next) => {
+          setRules(next);
+          setPasswordError("");
+          if (!next.length && !passwordOn) setRememberProtected(false);
+        }}
+      />
 
       {qrOpen && result && <QrDialog value={shortUrlOf(result.slug)} onClose={() => setQrOpen(false)} />}
     </div>

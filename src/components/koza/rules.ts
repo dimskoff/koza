@@ -2,21 +2,10 @@
 /* Link rules — client-side model, labels and presets.
    Mirrors server/rules.js (the server re-validates everything). */
 
-export type FieldId =
-  | "country"
-  | "vpn"
-  | "datacenter"
-  | "ip"
-  | "ip_burst"
-  | "visits"
-  | "param"
-  | "device"
-  | "os"
-  | "language"
-  | "referrer"
-  | "date"
-  | "random";
+import contract from "../../../server/contract.json";
+import { normalizeUrl } from "./lib";
 
+export type FieldId = keyof typeof contract.fields;
 export type ActionId = "redirect" | "password" | "notice" | "block";
 
 export interface CondDraft {
@@ -89,17 +78,18 @@ export const FIELDS: Record<FieldId, FieldMeta> = {
   },
   visits: {
     label: "Visits",
-    hint: "total clicks so far",
+    hint: "completed visits so far",
     ops: [
       { id: "gt", label: "more than" },
       { id: "lt", label: "less than" },
+      { id: "gte", label: "at least" },
     ],
     kind: "number",
     placeholder: "100",
   },
   param: {
     label: "URL parameter",
-    hint: "koza.click/x?src=tg",
+    hint: "e.g. ?src=tg",
     ops: [
       { id: "is", label: "equals" },
       { id: "is_not", label: "not equals" },
@@ -183,12 +173,12 @@ export const FIELD_ORDER: FieldId[] = [
 export const ACTIONS: { id: ActionId; label: string; placeholder: string }[] = [
   { id: "redirect", label: "Redirect to", placeholder: "https://another-link.com" },
   { id: "notice", label: "Show a notice", placeholder: "Message shown before continuing…" },
-  { id: "password", label: "Ask for a password", placeholder: "min 4 characters" },
+  { id: "password", label: "Ask for a password", placeholder: `min ${contract.minPasswordLength} characters` },
   { id: "block", label: "Block access", placeholder: "Message (optional)" },
 ];
 
-export const MAX_RULES = 10;
-export const MAX_CONDITIONS = 5;
+export const MAX_RULES = contract.maxRules;
+export const MAX_CONDITIONS = contract.maxConditions;
 
 let seq = 0;
 const uid = () => `${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -271,10 +261,10 @@ export const PRESETS: { id: string; label: string; desc: string; make: () => Rul
   {
     id: "limit",
     label: "First 100 visits",
-    desc: "The link stops working after 100 clicks",
+    desc: "Block after 100 completed visits",
     make: () =>
       newRule({
-        when: [{ ...newCondition("visits"), value: "100" }],
+        when: [{ ...newCondition("visits"), op: "gte", value: "100" }],
         action: "block",
         text: "This link has reached its limit.",
       }),
@@ -306,7 +296,7 @@ export const PRESETS: { id: string; label: string; desc: string; make: () => Rul
   {
     id: "burst",
     label: "Stop click spam",
-    desc: "Block an IP that clicks 10+ times a minute",
+    desc: "Block more than 10 opens per IP per minute",
     make: () =>
       newRule({
         when: [{ ...newCondition("ip_burst"), value: "10" }],
@@ -330,15 +320,117 @@ export function toApiRules(rules: RuleDraft[]) {
     then: {
       action: r.action,
       ...(r.action === "redirect" ? { url: r.url.trim() } : {}),
-      ...(r.action === "password" ? { password: r.password } : {}),
+      ...(r.action === "password" ? { password: r.password.trim() } : {}),
       ...(r.action === "notice" || r.action === "block" ? { text: r.text } : {}),
     },
   }));
 }
 
-/* "If phone and Russia → redirect" — one-line summary for collapsed views */
-export function summarize(r: RuleDraft): string {
-  const cond = r.when.length ? r.when.map((c) => FIELDS[c.field].label).join(" + ") : "Always";
-  const act = ACTIONS.find((a) => a.id === r.action)?.label ?? r.action;
-  return `${cond} → ${act.toLowerCase()}`;
+function validNetwork(value: string) {
+  const [addr, bits, ...extra] = value.split("/");
+  if (!addr || extra.length) return false;
+  const v6 = addr.includes(":");
+  if (bits !== undefined && (!/^\d+$/.test(bits) || Number(bits) > (v6 ? 128 : 32))) return false;
+  if (!v6) {
+    const parts = addr.split(".");
+    return parts.length === 4 && parts.every((n) => /^(?:0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255);
+  }
+  if (!/^[\da-f:.]+$/i.test(addr)) return false;
+  try {
+    new URL(`http://[${addr}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function conditionError(c: CondDraft): string | null {
+  const spec = contract.fields[c.field];
+  const value = c.value.trim();
+  if (!spec.ops.includes(c.op)) return "Choose a valid operator.";
+  if (spec.kind === "none") return null;
+  if (c.field === "param") {
+    if (!/^[\w.\-[\]]{1,64}$/.test(c.key.trim())) return "Enter a parameter name, such as src.";
+    if (c.op === "exists") return null;
+  }
+  if (!value) return "Enter a value.";
+  if (value.length > contract.maxValue) return `Use at most ${contract.maxValue} characters.`;
+  if (spec.kind === "int" || spec.kind === "percent") {
+    const [min, max] = spec.kind === "percent" ? [1, 99] : [0, 1_000_000_000];
+    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
+      return `Enter a whole number from ${min} to ${max}.`;
+    }
+  }
+  const items = value.split(/[\s,;]+/).filter(Boolean);
+  if (spec.kind === "codes" && (!items.length || items.some((item) => !/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i.test(item)))) {
+    return "Enter country or language codes separated by commas.";
+  }
+  if (spec.kind === "cidrs" && (!items.length || items.length > 50 || !items.every(validNetwork))) {
+    return "Enter valid IP addresses or subnets (up to 50).";
+  }
+  if (spec.kind === "date" && !Number.isFinite(Date.parse(value))) return "Choose a date and time.";
+  if ("values" in spec && !spec.values.includes(value)) return "Choose a listed value.";
+  return null;
+}
+
+function conditionKey(c: CondDraft): string {
+  return JSON.stringify([c.field, c.op, c.key.trim(), c.op === "exists" ? "" : c.value.trim()]);
+}
+
+export function ruleError(r: RuleDraft, earlier: RuleDraft[], globalPassword: boolean): string | null {
+  const matches = new Set(r.when.map(conditionKey));
+  const shadow = earlier.findIndex((previous) =>
+    previous.when.every((c) => c.field !== "random" && matches.has(conditionKey(c))));
+  if (shadow !== -1) return `Rule #${shadow + 1} matches first. Move or change this rule.`;
+  if (!contract.actions.includes(r.action)) return "Select an action.";
+  if (r.when.length > MAX_CONDITIONS) return `Use at most ${MAX_CONDITIONS} conditions.`;
+  for (const [i, c] of r.when.entries()) {
+    const message = conditionError(c);
+    if (message) return `Condition ${i + 1}: ${message}`;
+  }
+  if (r.action === "password") {
+    if (globalPassword) return "A link password is already enabled. Remove it before adding a password rule.";
+    if (r.password.trim().length < contract.minPasswordLength) return `Use at least ${contract.minPasswordLength} password characters.`;
+  }
+  if (r.action === "redirect" && !normalizeUrl(r.url)) return "Enter a valid redirect URL.";
+  if (r.action === "notice" && !r.text.trim()) return "Write a message for visitors.";
+  if ((r.action === "notice" || r.action === "block") && r.text.length > contract.maxText) {
+    return `Use at most ${contract.maxText} characters.`;
+  }
+  return null;
+}
+
+export const PROFILES = [
+  { label: "iPhone", device: "mobile", os: "ios" },
+  { label: "Android phone", device: "mobile", os: "android" },
+  { label: "Windows computer", device: "desktop", os: "windows" },
+];
+
+/** Only evaluate fields the sample supplies. Never invent location, probability or burst data. */
+export function previewRule(rules: RuleDraft[], profile: typeof PROFILES[number], query: string, visits: number): string {
+  const params = new URLSearchParams(query);
+  for (const [index, rule] of rules.entries()) {
+    const checks = rule.when.map((c): boolean | null => {
+      const positive = (match: boolean) => c.op === "is_not" ? !match : match;
+      const value = c.value.trim();
+      switch (c.field) {
+        case "os":
+        case "device": return positive(profile[c.field] === value);
+        case "visits": return c.op === "gte" ? visits >= Number(value) : c.op === "gt" ? visits > Number(value) : visits < Number(value);
+        case "param": {
+          const key = c.key.trim();
+          if (c.op === "exists") return params.has(key);
+          const actual = params.get(key);
+          if (c.op === "contains") return actual !== null && actual.toLowerCase().includes(value.toLowerCase());
+          return positive(actual === value);
+        }
+        default: return null;
+      }
+    });
+    if (checks.includes(false)) continue;
+    if (checks.includes(null)) return `Rule #${index + 1} depends on live visitor data.`;
+    const action = rule.action === "redirect" ? `Redirect to ${rule.url.trim()}` : ACTIONS.find((a) => a.id === rule.action)?.label;
+    return `#${index + 1}: ${action}`;
+  }
+  return "Use the original destination.";
 }
