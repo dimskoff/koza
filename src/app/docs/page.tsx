@@ -6,7 +6,7 @@ import { getSite } from "@/lib/site";
 export function generateMetadata(): Metadata {
   return {
     title: `api · ${getSite().host}`,
-    description: "The koza API — short links and file lines over plain HTTP.",
+    description: "Create and resolve Koza short links, inspect offers and manage file transfer rooms.",
   };
 }
 

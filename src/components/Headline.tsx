@@ -10,7 +10,7 @@ export function Headline({ product }: { product: ProductMode }) {
     <h1 className="text-balance text-center text-3xl font-medium tracking-[-0.02em] text-[var(--kz-mist)] sm:text-4xl">
       {product === "box" ? (
         <>
-          Files that travel <span className={accent}>straight</span>.
+          Share files by <span className={accent}>link</span>.
         </>
       ) : (
         <>
