@@ -17,6 +17,7 @@ const children = new Set();
 const browser = process.argv.includes("--browser");
 const tls = process.argv.includes("--tls");
 const framing = process.argv.includes("--framing");
+const disk = process.argv.includes("--disk");
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/^(?:KOZA_|E2E_|PORT$|HOSTNAME$)/i.test(name)));
 env.NEXT_TELEMETRY_DISABLED = "1";
@@ -121,6 +122,8 @@ async function stop(child) {
 }
 
 async function main() {
+  if ((tls || framing || disk) && !browser) throw new Error("Specify --browser with --tls, --framing or --disk");
+  if (tls && disk) throw new Error("Use the plain loopback origin for the disk fixture");
   const parent = await realpath(tmpdir());
   const directory = await mkdtemp(join(parent, "koza-fixture-"));
   const interrupt = () => {
@@ -181,6 +184,7 @@ async function main() {
           });
         }
       }
+      if (disk) await run("scripts/e2e-disk.js", { ...browserEnv, KOZA_TEST_BROWSER: "chromium" });
     } else if (process.argv.includes("--signal")) {
       await run("scripts/test-signal.js");
     } else if (process.argv.includes("--comprehensive")) {

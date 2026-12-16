@@ -208,6 +208,7 @@ npm run build
 node node_modules/playwright/cli.js install chromium
 npm run test:browser    # standalone browser tests, local ICE only, no external assets
 npm run test:framing    # include Chromium SCTP boundary, smaller limits and failover
+npm run test:disk       # include real browser-private files, abort, quota and retry
 ```
 
 No manually started server or existing database is required for these checks.
