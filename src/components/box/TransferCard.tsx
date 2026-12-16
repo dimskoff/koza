@@ -1,377 +1,192 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { getSite } from "@/lib/site";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-  ArrowRight,
-  Check,
-  Copy,
-  KeyRound,
-  Plus,
-  QrCode,
-  RotateCcw,
-  Timer,
-  TriangleAlert,
-  X,
-  Zap,
-} from "lucide-react";
+import { ArrowRight, Check, Copy, KeyRound, Plus, QrCode, RotateCcw, Timer, X, Zap } from "lucide-react";
 import { toast } from "sonner";
-import { KozaQr } from "../koza/QrCode";
+import { copyText } from "@/lib/clipboard";
+import { QrDialog } from "../koza/QrCode";
+import { useTransferGuard } from "../transition";
 import { FileGlyph, FingerprintHover, PeerSpin, ScanSweep } from "./visuals";
-import { BoxLobby, BoxSender, computeTransferFingerprint } from "./webrtc";
-import { ReceiversList, type ReceiverRow } from "./ReceiversList";
-import {
-  type BoxFile,
-  fmtDuration,
-  PEER_NAMES,
-  peerLabel,
-  prettySize,
-  shortLinkOf,
-  SpeedMeter,
-} from "./lib";
-
-/* collect → live (room open, any number of friends download) → back to collect */
-type Stage = "collect" | "live" | "error";
+import { ReceiversList } from "./ReceiversList";
+import { type BoxFile, fmtDuration, prettySize, shortLinkOf } from "./lib";
+import { closeRoom, failureMessage, openRoom, requestKey, type LiveRoom } from "./room-api";
+import { MAX_FILES } from "./transfer-integrity";
+import { emptyView, receiving, SenderSession } from "./sender-session";
 
 interface StagedItem {
   meta: BoxFile;
   file: File;
 }
 
-interface Session {
-  row: ReceiverRow;
-  engine: BoxSender | null;
-  meter: SpeedMeter;
-}
+type Stage = "collect" | "creating" | "live" | "closing" | "close-error";
 
 export function TransferCard() {
   const [staged, setStaged] = useState<StagedItem[]>([]);
+  const [skipped, setSkipped] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [stage, setStage] = useState<Stage>("collect");
-  const [code, setCode] = useState("");
-  const [fingerprint, setFingerprint] = useState("");
+  const [offer, setOffer] = useState<LiveRoom["room"] | null>(null);
   const [password, setPassword] = useState("");
+  const [protect, setProtect] = useState(false);
+  const [directOnly, setDirectOnly] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const [rows, setRows] = useState<ReceiverRow[]>([]);
+  const [view, setView] = useState(emptyView);
   const [linkCopied, setLinkCopied] = useState(false);
   const [errorReason, setErrorReason] = useState("");
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const lobbyRef = useRef<BoxLobby | null>(null);
-  const sessionsRef = useRef(new Map<string, Session>());
-  const joinCounter = useRef(0);
-  /* random starting point, so the first friend isn't always "Atlas" */
-  const nameOffset = useRef(0);
-  const stagedRef = useRef<StagedItem[]>([]);
-  const codeRef = useRef("");
-  const tokenRef = useRef("");
-  const t0Ref = useRef(0);
-  const tick = useRef<number | null>(null);
-  const linkCopiedTimer = useRef<number | null>(null);
-
-  const files = staged.map((s) => s.meta);
-  const totalBytes = files.reduce((a, f) => a + f.size, 0);
-
-  useEffect(() => {
-    stagedRef.current = staged;
-  }, [staged]);
-
-  const publishRows = useCallback(() => {
-    setRows([...sessionsRef.current.values()].map((s) => ({ ...s.row })));
-  }, []);
-
-  const disposeAll = useCallback(() => {
-    lobbyRef.current?.dispose();
-    lobbyRef.current = null;
-    for (const s of sessionsRef.current.values()) s.engine?.dispose();
-    sessionsRef.current.clear();
-    if (tick.current !== null) {
-      window.clearInterval(tick.current);
-      tick.current = null;
-    }
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (linkCopiedTimer.current !== null) window.clearTimeout(linkCopiedTimer.current);
-      disposeAll();
-    },
-    [disposeAll],
-  );
-
+  const session = useRef<SenderSession | null>(null);
+  const generation = useRef(0);
+  const busy = useRef(false);
+  const creationKey = useRef("");
+  const resetAfterClose = useRef(false);
+  const copiedTimer = useRef<number | null>(null);
+  const creating = stage === "creating";
   const live = stage === "live";
-  const anyActive = rows.some((r) => r.status === "connecting" || r.status === "sending");
+  const { rows, elapsed } = view;
+  const code = offer?.code ?? "";
+  const fingerprint = offer?.fingerprint ?? "";
+  const invite = shortLinkOf(code);
+  const files = staged.map((item) => item.meta);
+  const totalBytes = files.reduce((total, file) => total + file.size, 0);
+  const deliveredCount = rows.filter((row) => row.status === "done").length;
+  const activeCount = rows.filter(receiving).length;
+  const anyActive = activeCount > 0;
+  const invalidPassword = protect && password.trim().length < 4;
 
-  /* the browser asks before closing the tab while the line is open */
+  useTransferGuard(stage !== "collect", "Leave this page? Sharing will stop for everyone using this link.");
+
   useEffect(() => {
-    if (!live) return;
-    const guard = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
+    const leave = () => {
+      generation.current++;
+      busy.current = false;
+      creationKey.current = "";
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+      const current = session.current;
+      session.current = null;
+      if (!current) return;
+      current.dispose();
+      void closeRoom(current.live.room.code, current.live.token).catch(() => {
+        // Keepalive is best effort on page exit. The server still enforces expiry.
+      });
     };
-    window.addEventListener("beforeunload", guard);
-    return () => window.removeEventListener("beforeunload", guard);
-  }, [live]);
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setOffer(null);
+      setStage("collect");
+      setView(emptyView);
+      setQrOpen(false);
+      setLinkCopied(false);
+      setPassword("");
+    };
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", restore);
+      leave();
+    };
+  }, []);
+
+  const changed = () => {
+    creationKey.current = "";
+    setErrorReason("");
+  };
 
   const addFiles = (list: FileList | null) => {
-    if (!list) return;
-    const incoming: StagedItem[] = Array.from(list).map((f) => ({
-      meta: {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        name: f.name,
-        size: f.size,
-        type: f.type || "application/octet-stream",
-      },
-      file: f,
-    }));
-    setStaged((prev) => {
-      const combined = [...prev, ...incoming].slice(0, 12);
-      stagedRef.current = combined;
-      return combined;
-    });
-    if (incoming.length) {
-      toast.success(`${incoming.length} file${incoming.length > 1 ? "s" : ""} staged`);
-    }
+    if (!list?.length || busy.current || session.current) return;
+    const incoming = Array.from(list);
+    const accepted = incoming.slice(0, MAX_FILES - staged.length);
+    setSkipped(incoming.slice(accepted.length).map((file) => file.name));
+    if (!accepted.length) return;
+    changed();
+    setStaged([...staged, ...accepted.map((file) => ({
+      file,
+      meta: { id: requestKey(), name: file.name, size: file.size, type: file.type || "application/octet-stream" },
+    }))]);
+    toast.success(`${accepted.length} file${accepted.length === 1 ? "" : "s"} staged`);
   };
 
   const removeStagedFile = (id: string) => {
-    setStaged((prev) => {
-      const next = prev.filter((item) => item.meta.id !== id);
-      stagedRef.current = next;
-      return next;
-    });
+    if (busy.current || session.current) return;
+    changed();
+    setStaged(staged.filter((item) => item.meta.id !== id));
   };
-
-  const closeRoom = useCallback((c: string, token: string) => {
-    if (!c || !token) return;
-    try {
-      void fetch(`/api/v1/box/rooms/${encodeURIComponent(c)}`, {
-        method: "DELETE",
-        headers: { "x-koza-token": token },
-        keepalive: true,
-      });
-    } catch {
-      /* room expires automatically */
-    }
-  }, []);
-
-  /* a friend opened the link: give them their own sender session */
-  const startSession = useCallback(
-    (peer: string) => {
-      const sessions = sessionsRef.current;
-      const existing = sessions.get(peer);
-      if (existing && existing.row.status !== "left" && existing.row.status !== "failed") return;
-      existing?.engine?.dispose();
-
-      joinCounter.current += 1;
-      const s: Session = {
-        row: {
-          peer,
-          n: existing?.row.n ?? joinCounter.current,
-          name:
-            existing?.row.name ??
-            PEER_NAMES[(nameOffset.current + joinCounter.current - 1) % PEER_NAMES.length],
-          status: "connecting",
-          moved: 0,
-          bps: 0,
-          transport: null,
-        },
-        engine: null,
-        meter: new SpeedMeter(),
-      };
-      sessions.set(peer, s);
-
-      const set = (patch: Partial<ReceiverRow>) => {
-        if (sessions.get(peer) !== s) return;
-        Object.assign(s.row, patch);
-        publishRows();
-      };
-
-      const engine = new BoxSender({
-        onJoined: () => {},
-        onPeerJoined: () => {},
-        onPeerLeft: () => {
-          if (s.row.status !== "done") set({ status: "left" });
-          s.engine?.dispose();
-          s.engine = null;
-        },
-        onTransportChange: (mode) => set({ transport: mode }),
-        onChannelOpen: (mode) => {
-          set({ status: "sending", transport: mode });
-          engine.sendFiles(stagedRef.current.map((x) => x.file)).catch((err) => {
-            if (s.row.status !== "done") set({ status: "failed", error: String(err?.message ?? err) });
-          });
-        },
-        onProgress: (bytes) => {
-          s.row.moved = bytes;
-          s.meter.push(bytes);
-        },
-        onFileQueued: () => {},
-        onFileDone: () => {},
-        onAllDone: () => {
-          set({ status: "done", moved: stagedRef.current.reduce((a, x) => a + x.meta.size, 0), bps: 0 });
-          toast.success(`Delivered to ${peerLabel(s.row.name)}`);
-          window.setTimeout(() => {
-            s.engine?.dispose();
-            s.engine = null;
-          }, 800);
-        },
-        onError: (reason) => {
-          if (s.row.status !== "done") set({ status: "failed", error: reason });
-        },
-      });
-      s.engine = engine;
-      publishRows();
-      void engine.connect(codeRef.current, tokenRef.current, peer);
-    },
-    [publishRows],
-  );
 
   const startTransfer = async () => {
-    const currentStaged = stagedRef.current;
-    if (currentStaged.length === 0) return;
-    const pw = password.trim();
-    if (pw.length > 0 && pw.length < 4) {
-      toast.error("Password is too short", { description: "Use at least 4 characters" });
-      return;
-    }
-
+    if (busy.current || session.current || !staged.length || invalidPassword) return;
+    busy.current = true;
+    const id = ++generation.current;
+    setStage("creating");
     setErrorReason("");
-    let created: {
-      room?: { code?: string; fingerprint?: string };
-      sender_token?: string;
-      error?: string;
-    } | null = null;
     try {
-      const r = await fetch("/api/v1/box/rooms", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          files: currentStaged.map((s) => ({ name: s.meta.name, size: s.meta.size })),
-          ...(pw ? { password: pw } : {}),
-        }),
-      });
-      created = await r.json();
-    } catch {
-      created = { error: "network" };
-    }
-    if (!created?.room?.code || !created?.sender_token) {
-      toast.error("Could not open the line", {
-        description: created?.error ?? "the koza api is not responding — try again in a moment",
-      });
-      return;
-    }
-
-    const c = created.room.code;
-    const token = created.sender_token;
-    codeRef.current = c;
-    tokenRef.current = token;
-    setCode(c);
-    setFingerprint(
-      created.room.fingerprint ||
-        computeTransferFingerprint(
-          c,
-          currentStaged.map((s) => ({ name: s.meta.name, size: s.meta.size })),
-        ),
-    );
-    disposeAll();
-    joinCounter.current = 0;
-    nameOffset.current = Math.floor(Math.random() * PEER_NAMES.length);
-    setRows([]);
-    setElapsed(0);
-    setStage("live");
-
-    t0Ref.current = Date.now();
-    tick.current = window.setInterval(() => {
-      setElapsed(Date.now() - t0Ref.current);
-      for (const s of sessionsRef.current.values()) {
-        s.row.bps = s.row.status === "sending" ? s.meter.bps : 0;
+      // Reuse the key if a response was lost and the selection has not changed.
+      creationKey.current ||= requestKey();
+      const created = await openRoom(staged.map((item) => item.file), protect ? password : null, directOnly, creationKey.current);
+      if (id !== generation.current) {
+        await closeRoom(created.room.code, created.token);
+        return;
       }
-      publishRows();
-    }, 250);
-
-    const lobby = new BoxLobby({
-      onReady: () => {},
-      onReceiverJoined: (peer) => startSession(peer),
-      onReceiverLeft: (peer) => {
-        const s = sessionsRef.current.get(peer);
-        if (!s) return;
-        /* never got going → just drop the row */
-        if (s.row.status === "connecting") {
-          s.engine?.dispose();
-          sessionsRef.current.delete(peer);
-          publishRows();
-        }
-      },
-      onError: (reason) => {
-        disposeAll();
-        setErrorReason(reason);
-        setStage("error");
-      },
-    });
-    lobbyRef.current = lobby;
-    lobby.connect(c, token);
+      const current = new SenderSession(created, setView);
+      session.current = current;
+      creationKey.current = "";
+      setOffer(created.room);
+      setStage("live");
+      setPassword("");
+      current.connect();
+    } catch (error) {
+      if (generation.current !== id) return;
+      setErrorReason(failureMessage(error));
+      setStage("collect");
+    } finally {
+      if (generation.current === id) busy.current = false;
+    }
   };
 
-  /* close the line for everyone and go back to the staged files */
-  const closeLine = () => {
-    const delivered = [...sessionsRef.current.values()].filter((s) => s.row.status === "done").length;
-    disposeAll();
-    closeRoom(codeRef.current, tokenRef.current);
-    codeRef.current = "";
-    tokenRef.current = "";
-    setRows([]);
-    setStage("collect");
-    toast(
-      delivered > 0
-        ? `Line closed · delivered to ${delivered} peer${delivered > 1 ? "s" : ""}`
-        : "Line closed",
-    );
-  };
-
-  const resetAll = () => {
-    disposeAll();
-    closeRoom(codeRef.current, tokenRef.current);
-    codeRef.current = "";
-    tokenRef.current = "";
-    setStaged([]);
-    stagedRef.current = [];
-    setRows([]);
-    setStage("collect");
-    setCode("");
-    setFingerprint("");
-    setElapsed(0);
-    setPassword("");
+  const closeLine = async (reset: boolean) => {
+    const current = session.current;
+    if (!current || busy.current) return;
+    const count = current.activeCount;
+    if (count && !window.confirm(`Close this line? ${count} active transfer${count === 1 ? "" : "s"} will stop.`)) return;
+    busy.current = true;
+    resetAfterClose.current = reset;
+    current.dispose();
+    setStage("closing");
+    setQrOpen(false);
     setErrorReason("");
-  };
-
-  const copy = async (text: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(text);
-      toast.success(`${label} copied`);
-    } catch {
-      toast.error("Clipboard unavailable");
+      await closeRoom(current.live.room.code, current.live.token);
+      if (session.current !== current) return;
+      session.current = null;
+      setView(emptyView);
+      setOffer(null);
+      setStage("collect");
+      setLinkCopied(false);
+      setSkipped([]);
+      if (reset) {
+        setStaged([]);
+        setProtect(false);
+        setDirectOnly(false);
+      }
+      toast.success("Line closed");
+    } catch (error) {
+      if (session.current !== current) return;
+      setErrorReason(failureMessage(error));
+      setStage("close-error");
+    } finally {
+      if (!session.current || session.current === current) busy.current = false;
     }
   };
 
   const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(shortLinkOf(code));
-      setLinkCopied(true);
-      if (linkCopiedTimer.current !== null) window.clearTimeout(linkCopiedTimer.current);
-      linkCopiedTimer.current = window.setTimeout(() => setLinkCopied(false), 1600);
-      toast.success("Link copied");
-    } catch {
-      toast.error("Clipboard unavailable");
-    }
+    const id = generation.current;
+    if (!(await copyText(invite)) || id !== generation.current || !session.current) return;
+    setLinkCopied(true);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setLinkCopied(false), 1600);
   };
-
-  const invite = shortLinkOf(code);
-  const deliveredCount = rows.filter((r) => r.status === "done").length;
-  const activeCount = rows.filter((r) => r.status === "sending" || r.status === "connecting").length;
 
   return (
     <div className="kz-edge w-full max-w-xl" id="transfer">
@@ -380,7 +195,9 @@ export function TransferCard() {
         <span className="kz-mono text-[11px] uppercase tracking-wider text-[var(--kz-smoke)]">
           {stage === "collect" && "01 · stage files"}
           {live && (anyActive ? "03 · sending" : "02 · line open")}
-          {stage === "error" && "line trouble"}
+          {creating && "02 · creating room"}
+          {stage === "closing" && "Closing room…"}
+          {stage === "close-error" && "Closure not confirmed"}
         </span>
 
         <span className="flex items-center gap-3">
@@ -395,12 +212,12 @@ export function TransferCard() {
       </div>
 
       {/* ── COLLECT / READY ─────────────────────────────────────── */}
-      {stage === "collect" && (
-        <div className="p-5 sm:p-6">
+      {(stage === "collect" || creating) && (
+        <fieldset className="min-w-0 p-5 sm:p-6" disabled={creating} aria-busy={creating}>
           <div
             onDragOver={(e) => {
               e.preventDefault();
-              setDragging(true);
+              if (!creating) setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={(e) => {
@@ -408,12 +225,16 @@ export function TransferCard() {
               setDragging(false);
               addFiles(e.dataTransfer.files);
             }}
-            onClick={() => inputRef.current?.click()}
+            onClick={() => { if (!creating) inputRef.current?.click(); }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") inputRef.current?.click();
+              if (!creating && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                inputRef.current?.click();
+              }
             }}
             role="button"
-            tabIndex={0}
+            tabIndex={creating ? -1 : 0}
+            aria-disabled={creating}
             aria-label="Drop files here or press Enter to browse"
             className={`kz-inset relative flex cursor-pointer flex-col items-center justify-center border border-dashed border-[var(--kz-hairline-strong)] px-6 py-9 text-center transition-colors duration-150 ${
               dragging
@@ -431,10 +252,11 @@ export function TransferCard() {
             </div>
             <p className="text-[16px] font-medium text-[var(--kz-mist)]">Drop files here</p>
             <p className="kz-mono mt-1 text-[12px] text-[var(--kz-smoke)]">
-              or press to browse · any type · stays on your device
+              or press to browse · up to {MAX_FILES} files per transfer
             </p>
             <input
               ref={inputRef}
+              data-testid="box-files"
               type="file"
               multiple
               className="hidden"
@@ -447,6 +269,11 @@ export function TransferCard() {
             />
           </div>
 
+          {skipped.length > 0 && (
+            <p className="mt-3 break-words text-sm text-amber-200" role="alert">
+              Limit: {MAX_FILES} files. Not added: {skipped.join(", ")}. Send these in a separate transfer.
+            </p>
+          )}
           {/* Staged files list */}
           {files.length > 0 && (
             <ul className="mt-4 space-y-2" aria-label="Staged files">
@@ -494,43 +321,51 @@ export function TransferCard() {
               transition={{ duration: 0.25 }}
               className="mt-5 space-y-4"
             >
-              <div className="kz-inset flex items-center gap-2.5 px-3.5 py-3">
-                <KeyRound
-                  className={`h-4 w-4 shrink-0 transition-colors ${
-                    password ? "text-[var(--kz-coral)]" : "text-[var(--kz-smoke)]"
-                  }`}
-                />
-                <input
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  type="password"
-                  placeholder="password — optional"
-                  aria-label="Optional room password"
-                  autoComplete="off"
-                  className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]"
-                />
-                {password && (
-                  <button
-                    onClick={() => setPassword("")}
-                    className="kz-ghost-btn shrink-0 rounded-md p-1"
-                    aria-label="Clear password"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
+              <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
+                <input type="checkbox" data-testid="box-password-toggle" checked={protect}
+                  onChange={(e) => { changed(); setPassword(""); setProtect(e.target.checked); }} />
+                Protect the room with a password
+              </label>
+              {protect && (
+                <div>
+                  <div className="kz-inset flex items-center gap-2.5 px-3.5 py-3">
+                    <KeyRound className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
+                    <input data-testid="box-password" value={password}
+                      onChange={(e) => { changed(); setPassword(e.target.value); }} type="password"
+                      placeholder="At least 4 characters" aria-label="Room password" required
+                      aria-invalid={invalidPassword} aria-describedby="box-password-hint" autoComplete="new-password"
+                      className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]" />
+                  </div>
+                  <p id="box-password-hint" className="mt-2 text-xs text-[var(--kz-ash)]">
+                    Use at least 4 characters. Share the password separately.
+                  </p>
+                </div>
+              )}
+              <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
+                <input type="checkbox" checked={directOnly} data-testid="box-direct-only"
+                  onChange={(e) => { changed(); setDirectOnly(e.target.checked); }} />
+                Direct connections only
+              </label>
+              <p className="text-xs leading-relaxed text-[var(--kz-ash)]">
+                {directOnly
+                  ? "File data will not use relays. If a direct connection is unavailable, the transfer will stop."
+                  : "By opening this line you allow file data to pass through a relay while a direct connection is unavailable."}
+                {" "}The service receives file names and sizes to create the offer.
+              </p>
+              {errorReason && <p role="alert" className="text-sm text-[var(--kz-coral)]">{errorReason}</p>}
               <button
                 onClick={startTransfer}
-                className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm"
+                data-testid="box-create"
+                disabled={creating || invalidPassword}
+                className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Zap className="h-4 w-4" />
-                Open direct line
+                {creating ? "Creating room…" : "Open line"}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </motion.div>
           )}
-        </div>
+        </fieldset>
       )}
 
       {/* ── LINE OPEN: link + every friend who joined ───────────── */}
@@ -539,11 +374,11 @@ export function TransferCard() {
           <div className="kz-inset flex items-center justify-between gap-2 p-2 pl-3.5">
             <button
               onClick={copyInvite}
-              className="kz-mono min-w-0 flex-1 cursor-pointer truncate text-left text-[15px] font-medium tracking-tight"
+              className="kz-mono flex min-w-0 flex-1 cursor-pointer items-baseline text-left text-[15px] font-medium tracking-tight"
               title="Click to copy link"
             >
-              <span className="text-[var(--kz-ash)]">{getSite().boxHost}/r/</span>
-              <span className="text-[var(--kz-coral)]">{code}</span>
+              <span className="min-w-0 truncate text-[var(--kz-ash)]">{invite.replace(/^https?:\/\//, "").slice(0, -code.length)}</span>
+              <span className="shrink-0 select-all text-[var(--kz-coral)]" data-testid="box-code">{code}</span>
             </button>
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -571,9 +406,28 @@ export function TransferCard() {
             </div>
           </div>
 
+          {offer && (
+            <p className="mt-3 text-xs leading-relaxed text-[var(--kz-ash)]">
+              Keep this tab open. Expires <time dateTime={new Date(offer.expiresAt).toISOString()}>{new Date(offer.expiresAt).toLocaleString()}</time>.
+              {" "}{offer.directOnly ? "Direct only." : "Relay allowed."}{offer.protected && " Password required."}
+            </p>
+          )}
+          {view.lobby !== "ready" && (
+            <div className="mt-3 text-sm text-[var(--kz-ash)]" role="status">
+              {view.lobby === "offline" ? (
+                <>
+                  <p>{view.reason || "The lobby is offline."} Existing transfers may continue.</p>
+                  <button className="kz-neutral-btn mt-2 flex items-center gap-2 p-2" onClick={() => session.current?.connect()}>
+                    <RotateCcw className="h-4 w-4" /> Reconnect this line
+                  </button>
+                </>
+              ) : view.lobby === "retrying" ? "Reconnecting…" : "Connecting to the lobby…"}
+            </div>
+          )}
+
           <div className="mt-4">
             <AnimatePresence mode="wait" initial={false}>
-              {rows.length === 0 ? (
+              {rows.length === 0 ? view.lobby === "ready" && (
                 <motion.div
                   key="scan"
                   initial={{ opacity: 0, y: 6 }}
@@ -609,10 +463,11 @@ export function TransferCard() {
             <span className="kz-mono text-[11px] text-[var(--kz-smoke)]">
               {files.length} file{files.length > 1 ? "s" : ""} · {prettySize(totalBytes)}
               {rows.length > 0 &&
-                ` · ${deliveredCount} delivered${activeCount ? ` · ${activeCount} active` : ""}`}
+                ` · ${deliveredCount} verified${activeCount ? ` · ${activeCount} active` : ""}`}
             </span>
             <button
-              onClick={closeLine}
+              onClick={() => void closeLine(false)}
+              data-testid="box-close"
               className="kz-mono flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] text-[var(--kz-ash)] transition-colors hover:bg-white/[0.05] hover:text-[var(--kz-coral)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -622,7 +477,7 @@ export function TransferCard() {
 
           {/* once someone has the files, offer a fresh start (closes this line) */}
           <AnimatePresence initial={false}>
-            {deliveredCount > 0 && (
+            {deliveredCount > 0 && !anyActive && (
               <motion.div
                 key="new"
                 initial={{ opacity: 0, height: 0 }}
@@ -632,10 +487,7 @@ export function TransferCard() {
                 className="overflow-hidden"
               >
                 <button
-                  onClick={() => {
-                    resetAll();
-                    toast(`Line closed · delivered to ${deliveredCount} peer${deliveredCount > 1 ? "s" : ""}`);
-                  }}
+                  onClick={() => void closeLine(true)}
                   className="kz-neutral-btn mt-3 flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm"
                 >
                   <Plus className="h-4 w-4" /> New transfer
@@ -646,91 +498,21 @@ export function TransferCard() {
         </div>
       )}
 
-      {/* ── ERROR ───────────────────────────────────────────────── */}
-      {stage === "error" && (
-        <div className="p-5 sm:p-6">
-          <div className="kz-inset flex items-start gap-4 px-5 py-5">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[rgba(255,99,99,0.4)] bg-[rgba(255,99,99,0.08)]">
-              <TriangleAlert className="h-5 w-5 text-[var(--kz-coral)]" />
-            </span>
-            <div className="min-w-0">
-              <p className="text-[15px] font-medium text-[var(--kz-mist)]">The line dropped</p>
-              <p className="kz-mono mt-1 break-words text-[11px] text-[var(--kz-smoke)]">
-                {errorReason || "something went wrong"}
-              </p>
-              <p className="kz-mono mt-2 text-[11px] text-[var(--kz-smoke)]">
-                nothing was stored anywhere — the bytes died with the line
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <button
-              onClick={resetAll}
-              className="kz-neutral-btn flex h-12 cursor-pointer items-center justify-center gap-2 text-sm"
-            >
-              <Plus className="h-4 w-4" /> New transfer
-            </button>
-            <button
-              onClick={() => void startTransfer()}
-              className="kz-cta flex h-12 cursor-pointer items-center justify-center gap-2 text-sm"
-            >
-              <RotateCcw className="h-4 w-4" /> Try again
-            </button>
-          </div>
+      {stage === "closing" && (
+        <p role="status" className="p-5 text-sm text-[var(--kz-ash)]">Sharing stopped. Confirming closure…</p>
+      )}
+      {stage === "close-error" && (
+        <div className="p-5">
+          <p role="alert" className="text-sm leading-relaxed">
+            Sharing stopped on this device, but the room may still be listed until it expires. {errorReason}
+          </p>
+          <button onClick={() => void closeLine(resetAfterClose.current)}
+            data-testid="box-retry-close" className="kz-neutral-btn mt-4 flex w-full items-center justify-center gap-2 p-3 text-sm">
+            <RotateCcw className="h-4 w-4" /> Retry closing
+          </button>
         </div>
       )}
-
-      {/* ── QR modal ────────────────────────────────────────────── */}
-      <AnimatePresence>
-        {qrOpen && code && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-            onClick={() => setQrOpen(false)}
-            role="dialog"
-            aria-modal="true"
-            aria-label="QR code for the room"
-          >
-            <motion.div
-              initial={{ scale: 0.94, y: 8 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
-              className="kz-key w-full max-w-xs p-6"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <p className="kz-mono text-[11px] uppercase tracking-wider text-[var(--kz-smoke)]">
-                  Scan to join
-                </p>
-                <button
-                  onClick={() => setQrOpen(false)}
-                  className="kz-ghost-btn rounded-lg p-1.5"
-                  aria-label="Close QR"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="mt-5 flex justify-center rounded-xl bg-[#0e0f11] p-5 ring-1 ring-white/10">
-                <KozaQr value={invite} size={180} />
-              </div>
-              <p className="kz-mono mt-4 break-all text-center text-xs text-[var(--kz-ash)]">
-                {getSite().boxHost}/r/<span className="text-[var(--kz-coral)]">{code}</span>
-              </p>
-              <button
-                onClick={() => copy(invite, "Link")}
-                className="kz-neutral-btn mt-4 flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-[13px]"
-              >
-                <Copy className="h-4 w-4" /> Copy link
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {qrOpen && code && <QrDialog value={invite} room onClose={() => setQrOpen(false)} />}
     </div>
   );
 }
