@@ -22,8 +22,6 @@ export type LinkDecision =
   | { type: "missing" }
   | Unavailable;
 
-const accent = "bg-gradient-to-r from-[var(--kz-coral)] to-[#ffb0a6] bg-clip-text text-transparent";
-
 const HEADLINE = {
   missing: ["Link not", "found"],
   password: ["Protected", "link"],
@@ -140,12 +138,12 @@ export function LinkGate({
   return (
     <div className="kz-root flex min-h-dvh flex-col">
       <KozaNav />
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-8">
-        <h1 className="text-balance text-center text-3xl font-medium tracking-[-0.02em] text-[var(--kz-mist)] sm:text-4xl">
-          {h1} <span className={accent}>{h2}</span>.
+      <main className="kz-main">
+        <h1 className="kz-headline">
+          {h1} <span>{h2}.</span>
         </h1>
 
-        <div className="mt-8 w-full max-w-xl">
+        <div className="mt-8 w-full max-w-2xl">
           {problem && (
             <div className="kz-inset mb-4 space-y-3 p-4 text-sm">
               <p role="alert">{reason(problem)}{problem.status > 0 ? ` (${problem.status})` : ""}</p>
@@ -172,52 +170,54 @@ export function LinkGate({
                 <motion.div
                   animate={pwWrong ? { x: [0, -8, 8, -6, 6, -2, 0] } : { x: 0 }}
                   transition={{ duration: 0.4 }}
-                  className="kz-edge relative overflow-hidden pb-2.5"
+                  className="kz-edge relative p-3 sm:p-4"
                   style={
                     pwWrong
                       ? { boxShadow: "0 0 0 1px rgba(255,99,99,0.55), 0 12px 36px rgba(0,0,0,0.45)" }
                       : undefined
                   }
                 >
-                  <div className="relative flex min-h-[56px] items-center gap-2.5 border-b border-[var(--kz-hairline)] bg-white/[0.02] p-2 pl-4 transition-colors focus-within:bg-white/[0.04]">
-                    <KeyRound className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
-                    <input
-                      ref={inputRef}
-                      value={pw}
-                      onChange={(e) => {
-                        setPw(e.target.value);
-                        setPwWrong(false);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) void resolve();
-                      }}
-                      type="password"
-                      placeholder="Enter password..."
-                      aria-label="Link password"
-                      aria-invalid={pwWrong}
-                      disabled={!hydrated}
-                      autoComplete="off"
-                      className="kz-mono h-10 w-full min-w-0 flex-1 bg-transparent text-[15px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]"
-                    />
-                    {pw && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPw("");
+                  <div className="flex flex-col gap-2.5 min-[500px]:flex-row">
+                    <div className="kz-inset flex min-w-0 flex-1 items-center gap-2.5 pr-1 pl-4">
+                      <KeyRound className="size-[18px] shrink-0 text-[var(--kz-ash)]" />
+                      <input
+                        ref={inputRef}
+                        value={pw}
+                        onChange={(e) => {
+                          setPw(e.target.value);
                           setPwWrong(false);
-                          inputRef.current?.focus();
                         }}
-                        className="kz-ghost-btn shrink-0 rounded-lg p-1.5"
-                        aria-label="Clear password"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) void resolve();
+                        }}
+                        type="password"
+                        placeholder="Enter password..."
+                        aria-label="Link password"
+                        aria-invalid={pwWrong}
+                        disabled={!hydrated}
+                        autoComplete="off"
+                        className="h-[52px] min-w-0 flex-1 bg-transparent text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)]"
+                      />
+                      {pw && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPw("");
+                            setPwWrong(false);
+                            inputRef.current?.focus();
+                          }}
+                          className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
+                          aria-label="Clear password"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => void resolve()}
                       disabled={!hydrated || !pw.trim() || unlocking || wait > 0 || problem?.status === 410}
-                      className="kz-cta flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-4 text-[13px] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="kz-cta flex min-h-12 shrink-0 cursor-pointer items-center justify-center gap-2 px-5 text-[15px] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {unlocking ? (
                         <>
@@ -232,18 +232,18 @@ export function LinkGate({
                       )}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
+                  <div className="flex items-center justify-between gap-3 px-1 pt-3">
                     {pwWrong ? (
-                      <span role="alert" className="kz-mono text-[11.5px] text-[var(--kz-coral)]">
+                      <span role="alert" className="text-sm text-[var(--kz-coral)]">
                         Wrong password — try again
                       </span>
                     ) : (
-                      <span className="kz-mono flex items-center gap-1.5 text-[11.5px] text-[var(--kz-smoke)]">
-                        <Lock className="h-3 w-3 text-[var(--kz-coral)]" />
-                        {getSite().host}/<span className="text-[var(--kz-ash)]">{cleanSlug}</span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-[var(--kz-smoke)]">
+                        <Lock className="size-3.5 shrink-0 text-[var(--kz-coral)]" />
+                        <span className="break-all">{getSite().host}/<span className="text-[var(--kz-ash)]">{cleanSlug}</span></span>
                       </span>
                     )}
-                    <span className="kz-mono hidden items-center gap-1.5 text-[11px] text-[var(--kz-smoke)] sm:inline-flex">
+                    <span className="hidden shrink-0 items-center gap-1.5 text-[13px] text-[var(--kz-smoke)] sm:inline-flex">
                       <Kbd>Enter ↵</Kbd> to unlock
                     </span>
                   </div>
@@ -269,8 +269,8 @@ export function LinkGate({
                     {decision.text}
                   </p>
                 </div>
-                <div className="flex items-center justify-between gap-3 border-t border-[var(--kz-hairline)] bg-white/[0.02] p-2 pl-4">
-                  <span className="kz-mono min-w-0 truncate text-[11.5px] text-[var(--kz-smoke)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--kz-hairline)] px-5 py-3">
+                  <span className="text-sm text-[var(--kz-ash)]">
                     Continue only if you trust this link.
                   </span>
                   <button
@@ -278,7 +278,7 @@ export function LinkGate({
                     ref={continueRef}
                     onClick={() => void resolve()}
                     disabled={!hydrated || unlocking || wait > 0 || problem?.status === 410}
-                    className="kz-cta flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-[9px] px-4 text-[13px]"
+                    className="kz-cta flex h-11 shrink-0 cursor-pointer items-center gap-2 px-4 text-sm"
                   >
                     Continue <ArrowRight className="h-3.5 w-3.5" />
                   </button>
@@ -302,11 +302,11 @@ export function LinkGate({
                     {decision.text || "This link isn't available to you."}
                   </p>
                 </div>
-                <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
-                  <span className="kz-mono text-[11.5px] text-[var(--kz-smoke)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-0.5">
+                  <span className="min-w-0 break-words text-sm text-[var(--kz-smoke)]">
                     {getSite().host}/<span className="text-[var(--kz-ash)]">{cleanSlug}</span>
                   </span>
-                  <span className="kz-mono text-[11px] text-[var(--kz-smoke)]">blocked by the link owner</span>
+                  <span className="text-[13px] text-[var(--kz-smoke)]">blocked by the link owner</span>
                 </div>
               </motion.div>
             )}
@@ -315,17 +315,17 @@ export function LinkGate({
               <div key="destination" className="kz-edge space-y-4 p-5">
                 {targetUrl ? (
                   <>
-                    <h2 className="font-medium">
+                    <h2 className="break-words font-medium">
                       {isWebUrl(targetUrl) ? "Website" : "External application"}: {hostOf(targetUrl)}
                     </h2>
-                    <p className="kz-mono select-all break-all text-xs text-[var(--kz-ash)]">{targetUrl}</p>
+                    <p className="kz-mono select-all break-all text-sm text-[var(--kz-ash)]">{targetUrl}</p>
                     <div className="flex flex-wrap gap-2">
-                      <a className="kz-cta flex items-center gap-2 px-4 py-2 text-sm" href={targetUrl} rel="noreferrer">
+                      <a className="kz-cta flex min-h-11 items-center gap-2 px-4 py-2 text-sm" href={targetUrl} rel="noreferrer">
                         {isWebUrl(targetUrl) ? "Open website" : "Open app"} <ArrowRight className="h-4 w-4" />
                       </a>
                       <button
                         type="button"
-                        className="kz-neutral-btn flex items-center gap-2 px-4 py-2 text-sm"
+                        className="kz-neutral-btn flex min-h-11 items-center gap-2 px-4 py-2 text-sm"
                         onClick={async () => setCopied(await copyText(targetUrl))}
                         aria-live="polite"
                       >
@@ -360,11 +360,11 @@ export function LinkGate({
                     New link
                   </a>
                 </div>
-                <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
-                  <span className="kz-mono text-[11.5px] text-[var(--kz-smoke)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-0.5">
+                  <span className="min-w-0 break-words text-sm text-[var(--kz-smoke)]">
                     This short link does not exist or was removed
                   </span>
-                  <span className="kz-mono text-[11px] text-[var(--kz-smoke)]">404</span>
+                  <span className="text-[13px] text-[var(--kz-smoke)]">404</span>
                 </div>
               </motion.div>
             )}
