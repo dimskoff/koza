@@ -53,7 +53,7 @@ function requestIdentity(key, normalized, HttpError) {
   };
 }
 
-function createShortener({ policy, newSalt, hashPass, randomFrom, HttpError }) {
+function createShortener({ policy, newSalt, hashPass, randomFrom, HttpError, now = Date.now }) {
   async function passwordHash(password) {
     const salt = newSalt();
     return { kind: "scrypt", salt, hash: await hashPass(password, salt) };
@@ -116,7 +116,7 @@ function createShortener({ policy, newSalt, hashPass, randomFrom, HttpError }) {
     // statements have no await between them and the store has a single owner.
     const concurrent = replay();
     if (concurrent) return concurrent;
-    const link = { slug, url, password: stored, ...(rules.length ? { rules } : {}), createdAt: Date.now(), clicks: 0 };
+    const link = { slug, url, password: stored, ...(rules.length ? { rules } : {}), createdAt: now(), clicks: 0 };
     if (slug) {
       if (!store.createLink(link, request ?? undefined)) throw new HttpError(409, "slug already taken");
     } else {

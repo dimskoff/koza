@@ -16,6 +16,7 @@ test("production stacks do not expose internal ports and have matching external 
     assert.equal(stack.api.ports, undefined);
     assert.equal(stack.web.ports, undefined);
     assert.ok(stack.api.environment.KOZA_CORS_ORIGINS);
+    assert.equal(stack.api.environment.KOZA_GEO_LOOKUP, "${KOZA_GEO_LOOKUP:-0}");
     assert.equal(stack.api.environment.KOZA_BOX_HOST, stack.web.environment.KOZA_BOX_HOST);
     assert.deepEqual(stack.coturn.profiles, ["turn"]);
     assert.deepEqual(stack.coturn.entrypoint, ["sh", "/etc/coturn/start-koza.sh"]);

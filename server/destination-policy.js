@@ -67,7 +67,7 @@ function parseDomains(text) {
 
 function createDestinationPolicy({
   blocklistFile, configured = [], hosts = [], key, version,
-  readFile = fs.readFile, fetchImpl = fetch, refreshMs = 30_000, lookupMs = 3000,
+  readFile = fs.readFile, fetchImpl = fetch, refreshMs = 30_000, lookupMs = 3000, now = Date.now,
 }) {
   const own = hosts.map((h) => h.split(":")[0]);
   let domains = null;
@@ -90,7 +90,7 @@ function createDestinationPolicy({
       domains = [...configured];
     }
     stale = false;
-    updatedAt = new Date().toISOString();
+    updatedAt = new Date(now()).toISOString();
   }
 
   function refresh() {

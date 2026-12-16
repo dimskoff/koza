@@ -22,8 +22,6 @@ const LOOKUP_TIMEOUT_MS = 1500;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 20_000;
 const MAX_INFLIGHT = 64;
-const PROXYCHECK_KEY = (process.env.KOZA_PROXYCHECK_KEY || "").trim();
-const DISABLED = /^(0|false|off|no)$/i.test(String(process.env.KOZA_GEO_LOOKUP || ""));
 
 /* network owners that are clouds / hosters / VPN infrastructure */
 const DATACENTER_RE = new RegExp(
@@ -106,8 +104,8 @@ async function getJson(url, signal) {
   return r.json();
 }
 
-async function viaProxycheck(ip, readJson) {
-  const key = PROXYCHECK_KEY ? `&key=${encodeURIComponent(PROXYCHECK_KEY)}` : "";
+async function viaProxycheck(ip, readJson, apiKey) {
+  const key = apiKey ? `&key=${encodeURIComponent(apiKey)}` : "";
   const data = await readJson(`https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1${key}`);
   const row = data && data[ip];
   if (!row || (data.status !== "ok" && data.status !== "warning")) throw new Error("no answer");
@@ -135,10 +133,10 @@ async function viaIpwho(ip, readJson) {
   };
 }
 
-async function lookupUncached(ip, readJson) {
+async function lookupUncached(ip, readJson, key) {
   for (const provider of [viaProxycheck, viaIpwho]) {
     try {
-      return await provider(ip, readJson);
+      return await provider(ip, readJson, key);
     } catch {
       /* try the next one */
     }
@@ -146,7 +144,7 @@ async function lookupUncached(ip, readJson) {
   return UNKNOWN;
 }
 
-function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.now } = {}) {
+function createGeoLookup({ disabled = true, readJson = getJson, now = Date.now, key = "" } = {}) {
   const cache = new Map();
   const inflight = new Map();
   const controller = new AbortController();
@@ -174,7 +172,7 @@ function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.n
     if (hit && now() < hit.expiresAt) return hit.value;
     if (inflight.has(ip)) return inflight.get(ip);
     if (inflight.size >= MAX_INFLIGHT) return UNKNOWN;
-    const request = lookupUncached(ip, requestJson).then((value) => {
+    const request = lookupUncached(ip, requestJson, key).then((value) => {
       inflight.delete(ip);
       if (signal.aborted) return UNKNOWN;
       cache.delete(ip);
