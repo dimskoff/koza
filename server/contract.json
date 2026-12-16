@@ -1,0 +1,178 @@
+{
+  "slugPattern": "^[a-z0-9_-]{3,32}$",
+  "slugAlphabet": "abcdefghijkmnpqrstuvwxyz23456789",
+  "reservedSlugs": [
+    "www",
+    "api",
+    "admin",
+    "app",
+    "mail",
+    "blog",
+    "status",
+    "docs",
+    "help",
+    "health",
+    "healthz",
+    "policy",
+    "login",
+    "signup",
+    "dashboard",
+    "beta",
+    "about",
+    "terms",
+    "privacy",
+    "abuse",
+    "report",
+    "box",
+    "r",
+    "room",
+    "signal",
+    "stream",
+    "self-host",
+    "favicon.ico",
+    "robots.txt",
+    "_next",
+    "static",
+    "livez",
+    "readyz"
+  ],
+  "blockedSchemes": [
+    "javascript:",
+    "vbscript:",
+    "data:",
+    "blob:",
+    "file:",
+    "filesystem:",
+    "about:",
+    "view-source:",
+    "chrome:",
+    "edge:"
+  ],
+  "bareSchemes": [
+    "mailto",
+    "tel",
+    "sms",
+    "magnet",
+    "geo"
+  ],
+  "maxUrlLength": 2048,
+  "minPasswordLength": 4,
+  "maxFilesPerRoom": 12,
+  "maxRules": 10,
+  "maxConditions": 5,
+  "maxText": 500,
+  "maxValue": 300,
+  "fields": {
+    "country": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "codes"
+    },
+    "vpn": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "none"
+    },
+    "datacenter": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "none"
+    },
+    "ip": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "cidrs"
+    },
+    "ip_burst": {
+      "ops": [
+        "gt"
+      ],
+      "kind": "int"
+    },
+    "visits": {
+      "ops": [
+        "gt",
+        "lt",
+        "gte"
+      ],
+      "kind": "int"
+    },
+    "param": {
+      "ops": [
+        "is",
+        "is_not",
+        "contains",
+        "exists"
+      ],
+      "kind": "param"
+    },
+    "device": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "enum",
+      "values": [
+        "mobile",
+        "tablet",
+        "desktop",
+        "bot"
+      ]
+    },
+    "os": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "enum",
+      "values": [
+        "ios",
+        "android",
+        "windows",
+        "macos",
+        "linux"
+      ]
+    },
+    "language": {
+      "ops": [
+        "is",
+        "is_not"
+      ],
+      "kind": "codes"
+    },
+    "referrer": {
+      "ops": [
+        "contains",
+        "not_contains"
+      ],
+      "kind": "text"
+    },
+    "date": {
+      "ops": [
+        "before",
+        "after"
+      ],
+      "kind": "date"
+    },
+    "random": {
+      "ops": [
+        "lt"
+      ],
+      "kind": "percent"
+    }
+  },
+  "actions": [
+    "redirect",
+    "password",
+    "notice",
+    "block"
+  ]
+}

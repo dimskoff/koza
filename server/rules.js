@@ -17,29 +17,15 @@
 
 const net = require("node:net");
 
-const MAX_RULES = 10;
-const MAX_CONDITIONS = 5;
-const MAX_TEXT = 500;
-const MAX_VALUE = 300;
-
-/* field → allowed operators; "kind" drives validation of `value` */
-const FIELDS = {
-  country: { ops: ["is", "is_not"], kind: "codes" }, // "RU, UA"
-  vpn: { ops: ["is", "is_not"], kind: "none" }, // VPN / proxy
-  datacenter: { ops: ["is", "is_not"], kind: "none" }, // cloud / hosting IP
-  ip: { ops: ["is", "is_not"], kind: "cidrs" }, // "1.2.3.4, 10.0.0.0/8"
-  ip_burst: { ops: ["gt"], kind: "int" }, // hits from the same IP per minute
-  visits: { ops: ["gt", "lt"], kind: "int" }, // total clicks so far
-  param: { ops: ["is", "is_not", "contains", "exists"], kind: "param" }, // ?key=value
-  device: { ops: ["is", "is_not"], kind: "enum", values: ["mobile", "tablet", "desktop", "bot"] },
-  os: { ops: ["is", "is_not"], kind: "enum", values: ["ios", "android", "windows", "macos", "linux"] },
-  language: { ops: ["is", "is_not"], kind: "codes" }, // "ru, uk"
-  referrer: { ops: ["contains", "not_contains"], kind: "text" }, // "t.me"
-  date: { ops: ["before", "after"], kind: "date" }, // ISO date-time
-  random: { ops: ["lt"], kind: "percent" }, // A/B split: random < 30 %
-};
-
-const ACTIONS = ["redirect", "password", "notice", "block"];
+const {
+  maxRules: MAX_RULES,
+  maxConditions: MAX_CONDITIONS,
+  maxText: MAX_TEXT,
+  maxValue: MAX_VALUE,
+  fields: FIELDS,
+  actions: ACTIONS,
+  minPasswordLength,
+} = require("./contract.json");
 
 /* conditions that need an IP lookup (third-party API) */
 const GEO_FIELDS = new Set(["country", "vpn", "datacenter"]);
@@ -175,7 +161,7 @@ async function validateRules(input, { normalizeUrl, destinationError }) {
       then.url = url;
     } else if (action === "password") {
       const pw = String(t.password ?? "").trim();
-      if (pw.length < 4) throw new RuleError(`${where}: password needs at least 4 characters`);
+      if (pw.length < minPasswordLength) throw new RuleError(`${where}: password needs at least ${minPasswordLength} characters`);
       then.password = pw;
     } else if (action === "notice") {
       const text = cleanText(t.text);
@@ -259,6 +245,7 @@ async function conditionMatches(c, ctx) {
     case "ip_burst":
       return ctx.burst > Number(c.value);
     case "visits":
+      if (c.op === "gte") return ctx.clicks >= Number(c.value);
       return c.op === "gt" ? ctx.clicks > Number(c.value) : ctx.clicks < Number(c.value);
     case "param": {
       const has = ctx.query.has(c.key);

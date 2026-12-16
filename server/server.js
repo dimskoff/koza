@@ -15,13 +15,16 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
-const fsp = require("node:fs/promises");
+const { openStore, StorageError } = require("./storage");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const util = require("node:util");
 const { WebSocketServer } = require("ws");
+const { createLimits, createWorkQueue } = require("./limits");
+const { createRooms } = require("./rooms");
 const linkRules = require("./rules");
+const contract = require("./contract.json");
 const { lookupIp } = require("./geo");
 
 const scryptAsync = util.promisify(crypto.scrypt);
@@ -52,7 +55,7 @@ const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? 
 const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
 const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
 const ROOM_TTL_MS = numEnv("KOZA_ROOM_TTL_MS", 60 * 60 * 1000) || 60 * 60 * 1000;
-const MAX_FILES_PER_ROOM = 12;
+const MAX_FILES_PER_ROOM = contract.maxFilesPerRoom;
 const MAX_LANES_PER_ROLE = 8;
 
 /* How many reverse proxies sit in front of this process and append to
@@ -87,126 +90,56 @@ const telemetry = {
   lastPersistError: null,
 };
 
-/* ── storage: one json file, atomic replace ─────────────────────────── */
-const DATA_FILE = path.join(DATA_DIR, "koza.json");
-let db = { links: {}, rooms: {}, meta: { totalRoomsCreated: 0, totalBytesRelayed: 0 } };
+/* ── durable registry and best-effort transfer telemetry ────────────── */
+const DATA_FILE = path.join(DATA_DIR, "koza.sqlite");
+let store;
+let shuttingDown = false;
+const db = { rooms: Object.create(null) };
+const storageReady = () => !shuttingDown && !!store?.ready;
+
+function storageFailure(error) {
+  telemetry.lastPersistError = error.cause?.message || error.message;
+  console.error("[koza] storage failure:", telemetry.lastPersistError);
+}
 
 function loadDb() {
   try {
-    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    db = {
-      links: parsed.links || {},
-      rooms: parsed.rooms || {},
-      meta: parsed.meta || { totalRoomsCreated: 0, totalBytesRelayed: 0 },
-    };
-    telemetry.totalRoomsCreated = db.meta.totalRoomsCreated || 0;
-    telemetry.totalBytesRelayed = db.meta.totalBytesRelayed || 0;
-  } catch {
-    /* fresh start */
+    store = openStore(DATA_DIR);
+    db.rooms = store.rooms;
+    const totals = store.totals();
+    telemetry.totalRoomsCreated = totals.rooms_created;
+    telemetry.totalBytesRelayed = totals.bytes_relayed;
+    telemetry.totalFramesRelayed = totals.frames_relayed;
+  } catch (error) {
+    storageFailure(error);
   }
 }
 
-let saveInFlight = false;
-let saveQueued = false;
-
-async function flushDbAsync() {
-  if (saveInFlight) {
-    saveQueued = true;
-    return;
-  }
-  saveInFlight = true;
-  try {
-    db.meta = {
-      totalRoomsCreated: telemetry.totalRoomsCreated,
-      totalBytesRelayed: telemetry.totalBytesRelayed,
-    };
-    await fsp.mkdir(DATA_DIR, { recursive: true });
-    const tmp = `${DATA_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    const payload = JSON.stringify(db, null, 2);
-    await fsp.writeFile(tmp, payload, "utf8");
-    try {
-      await fsp.rename(tmp, DATA_FILE);
-    } catch {
-      await fsp.copyFile(tmp, DATA_FILE);
-      try {
-        await fsp.unlink(tmp);
-      } catch {}
-    }
-    telemetry.lastPersistError = null;
-  } catch (err) {
-    telemetry.lastPersistError = err.message;
-    console.error("[koza] persist failed:", err.message);
-  } finally {
-    saveInFlight = false;
-    if (saveQueued) {
-      saveQueued = false;
-      setImmediate(flushDbAsync);
-    }
-  }
+function createRoom(room) {
+  store.createRoom(room);
+  telemetry.totalRoomsCreated += 1;
 }
 
+function deleteRoom(code) {
+  if (db.rooms[code]) store.deleteRoom(code);
+}
+
+// Link and room changes have already committed. Relay counters are not
+// rewritten on every frame; only a constant-size row is updated here.
 function saveDb() {
-  setImmediate(flushDbAsync);
-}
-
-function saveDbSync() {
+  if (!store?.ready) return;
   try {
-    db.meta = {
-      totalRoomsCreated: telemetry.totalRoomsCreated,
-      totalBytesRelayed: telemetry.totalBytesRelayed,
-    };
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${DATA_FILE}.${process.pid}.sync.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf8");
-    try {
-      fs.renameSync(tmp, DATA_FILE);
-    } catch {
-      fs.copyFileSync(tmp, DATA_FILE);
-      try {
-        fs.unlinkSync(tmp);
-      } catch {}
-    }
-  } catch {}
+    store.relay(telemetry.totalBytesRelayed, telemetry.totalFramesRelayed);
+  } catch (error) {
+    storageFailure(error);
+  }
 }
 
 /* ── ids, hashing, validation ───────────────────────────────────────── */
-const SLUG_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"; // 32 chars (256 % 32 === 0)
+const SLUG_ALPHABET = contract.slugAlphabet;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0)
-const SLUG_RE = /^[a-z0-9_-]{3,32}$/;
-
-const RESERVED = new Set([
-  "www",
-  "api",
-  "admin",
-  "app",
-  "mail",
-  "blog",
-  "status",
-  "docs",
-  "help",
-  "health",
-  "healthz",
-  "policy",
-  "login",
-  "signup",
-  "dashboard",
-  "beta",
-  "about",
-  "terms",
-  "privacy",
-  "abuse",
-  "report",
-  "box",
-  "r",
-  "room",
-  "signal",
-  "stream",
-  "self-host",
-  "favicon.ico",
-  "robots.txt",
-  "_next",
-  "static",
-]);
+const SLUG_RE = new RegExp(contract.slugPattern);
+const RESERVED = new Set(contract.reservedSlugs);
 
 function randomFrom(alphabet, len) {
   const bytes = crypto.randomBytes(len);
@@ -215,8 +148,10 @@ function randomFrom(alphabet, len) {
   return out;
 }
 
+const runHash = createWorkQueue({ busy: () => new HttpError(503, "password service busy - try again later") });
+
 async function hashPass(pw, salt) {
-  const derived = await scryptAsync(String(pw), String(salt), 16);
+  const derived = await runHash(() => scryptAsync(String(pw), String(salt), 16));
   return derived.toString("hex");
 }
 
@@ -244,24 +179,13 @@ async function verifyPass(stored, pw) {
   return safeEqual(stored.hash, hashed);
 }
 
-const MAX_URL_LENGTH = 2048;
+const MAX_URL_LENGTH = contract.maxUrlLength;
 
 /* Any app scheme is allowed (happ://, tg://, steam://, mailto:, …) except the
  * ones a browser would execute or resolve locally. */
-const BLOCKED_SCHEMES = new Set([
-  "javascript:",
-  "vbscript:",
-  "data:",
-  "blob:",
-  "file:",
-  "filesystem:",
-  "about:",
-  "view-source:",
-  "chrome:",
-  "edge:",
-]);
+const BLOCKED_SCHEMES = new Set(contract.blockedSchemes);
 const SCHEME_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BARE_SCHEME_RE = /^(mailto|tel|sms|magnet|geo):/i;
+const BARE_SCHEME_RE = new RegExp(`^(${contract.bareSchemes.join("|")}):`, "i");
 
 const isWebUrl = (u) => u.protocol === "http:" || u.protocol === "https:";
 
@@ -382,16 +306,8 @@ async function destinationError(normalized) {
   return null;
 }
 
-function computeRoomFingerprint(code, files, createdAt) {
-  const payload = `${code}:${createdAt}:${files.map((f) => `${f.name}:${f.size}`).join("|")}`;
-  const hex = crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16).toUpperCase();
-  return `${hex.slice(0, 4)}·${hex.slice(4, 8)}·${hex.slice(8, 12)}·${hex.slice(12, 16)}`;
-}
-
-/* ── rate limiter (in-memory sliding window per IP) ─────────────────── */
-const rateBuckets = new Map();
-
-const MAX_RATE_KEYS = 100_000;
+/* Fixed-window per-IP limits; the burst rule uses rolling seconds. */
+const limits = createLimits();
 
 /* The client IP. Proxies APPEND to X-Forwarded-For, so the trustworthy entry
  * is counted from the right: with TRUST_PROXY=1 it's the last one (written by
@@ -409,25 +325,13 @@ function clientIp(req) {
 }
 
 function allowRate(req, keyPrefix, maxReqs, windowMs) {
-  const key = `${keyPrefix}:${clientIp(req)}`;
-  const now = Date.now();
-  let entry = rateBuckets.get(key);
-  if (!entry || now > entry.resetAt) {
-    if (rateBuckets.size >= MAX_RATE_KEYS) rateBuckets.clear(); /* memory guard */
-    entry = { count: 1, resetAt: now + windowMs };
-    rateBuckets.set(key, entry);
-    return true;
-  }
-  entry.count += 1;
-  return entry.count <= maxReqs;
+  return limits.allow(keyPrefix + ":" + clientIp(req), maxReqs, windowMs);
 }
 
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of rateBuckets) {
-    if (now > v.resetAt) rateBuckets.delete(k);
-  }
-}, 60_000).unref();
+function sweepLimits() {
+  if (limits.sweep()) setImmediate(sweepLimits).unref();
+}
+const limitTimer = setInterval(sweepLimits, 15_000).unref();
 
 /* ── http helpers ───────────────────────────────────────────────────── */
 /* Public origins come from config only — never from request headers, so a
@@ -652,28 +556,15 @@ function publicLink(l, origin, includeProtectedUrl = false) {
 
 /* ── link rules: who goes where ─────────────────────────────────────── */
 
-/* hits per (link, IP) in the last minute — in memory only, for "IP burst" */
-const burstHits = new Map(); // `${slug}|${ip}` → number[] (timestamps)
-
 function bumpBurst(slug, ip) {
-  const key = `${slug}|${ip}`;
-  const now = Date.now();
-  const arr = (burstHits.get(key) || []).filter((t) => now - t < 60_000);
-  arr.push(now);
-  if (burstHits.size > 100_000) burstHits.clear();
-  burstHits.set(key, arr);
-  return arr.length;
+  const hits = limits.hit(slug + "|" + ip);
+  if (hits == null) throw new HttpError(429, "busy - try again later");
+  return hits;
 }
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, arr] of burstHits) if (!arr.some((t) => now - t < 60_000)) burstHits.delete(k);
-}, 60_000).unref();
 
 function countClick(link, req) {
   if (allowRate(req, "hit", 30, 60_000)) {
-    link.clicks += 1;
-    saveDb();
+    store.hit(link.id);
   }
 }
 
@@ -722,48 +613,21 @@ async function resolveLink(link, req, extra = {}) {
   return decision;
 }
 
-function roomExpiry(r) {
-  return r.createdAt + ROOM_TTL_MS;
-}
+const rooms = createRooms({
+  getRooms: () => db.rooms, createRoom, deleteRoom, closeRoom: closeLine,
+  describe(code) {
+    return {
+      senderOnline: lobbies.get(code)?.readyState === 1,
+      receivers: receiverCount(code),
+      bytesRelayed: subLinesOf(code).reduce((sum, [, line]) => sum + line.bytesRelayed, 0),
+    };
+  },
+  allowRate, config: contract,
+  ttl: ROOM_TTL_MS, origin: boxOriginOf(), hashPass, verifyPass, newSalt, safeEqual,
+  newCode: () => randomFrom(CODE_ALPHABET, 6), HttpError,
+});
 
-function publicRoom(r, req) {
-  const boxOrigin = boxOriginOf(req);
-  const subs = subLinesOf(r.code).map(([, l]) => l);
-  const lobby = lobbies.get(r.code);
-  const senderOnline = Boolean(lobby && lobby.readyState === 1);
-  const receivers = receiverCount(r.code);
-  const receiverOnline = receivers > 0;
-  const line = { bytesRelayed: subs.reduce((a, l) => a + (l.bytesRelayed || 0), 0) };
-  return {
-    code: r.code,
-    url: `${boxOrigin}/r/${r.code}`,
-    password: Boolean(r.password),
-    fingerprint: r.fingerprint || computeRoomFingerprint(r.code, r.files || [], r.createdAt),
-    files: r.files,
-    sender_online: senderOnline,
-    receiver_online: receiverOnline,
-    receivers,
-    bytes_relayed: line?.bytesRelayed || 0,
-    created_at: new Date(r.createdAt).toISOString(),
-    expires_at: new Date(roomExpiry(r)).toISOString(),
-  };
-}
-
-function pruneRooms() {
-  const now = Date.now();
-  let changed = false;
-  for (const code of Object.keys(db.rooms)) {
-    if (now - db.rooms[code].createdAt > ROOM_TTL_MS) {
-      delete db.rooms[code];
-      closeLine(code, "room-expired");
-      changed = true;
-    }
-  }
-  if (changed) saveDb();
-}
-setInterval(pruneRooms, 5 * 60 * 1000).unref();
-
-/* ── direct zero-storage HTTP stream pipe handler ───────────────────── */
+/* Direct HTTP stream relay. */
 const STREAM_WAIT_MS = 30_000;
 
 /* Forget one side of a not-yet-bridged pipe; drop the slot once both are gone. */
@@ -786,8 +650,8 @@ function dropSlotSide(key, slot, side) {
 }
 
 async function handleDirectStream(req, res, code, fileIdx) {
-  const room = db.rooms[code];
-  if (!room || Date.now() - room.createdAt > ROOM_TTL_MS) {
+  const room = rooms.getLiveRoom(code);
+  if (!room) {
     return sendJson(res, req, 404, { error: "no such room" });
   }
   const files = Array.isArray(room.files) ? room.files : [];
@@ -988,9 +852,13 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  if (pathname === "/healthz") {
-    res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
-    return res.end("ok");
+  if (pathname === "/livez" || pathname === "/healthz" || pathname === "/readyz") {
+    const ok = pathname === "/livez" || storageReady();
+    res.writeHead(ok ? 200 : 503, { "content-type": "text/plain", "cache-control": "no-store" });
+    return res.end(ok ? "ok" : "not ready");
+  }
+  if (!storageReady() && pathname !== "/api/v1/stats") {
+    return sendJson(res, req, 503, { error: "storage unavailable" });
   }
 
   try {
@@ -1005,9 +873,8 @@ const server = http.createServer(async (req, res) => {
 
     /* ── system stats & telemetry dashboard ── */
     if (pathname === "/api/v1/stats" && req.method === "GET") {
-      pruneRooms();
-      const allLinks = Object.values(db.links);
-      const totalClicks = allLinks.reduce((acc, l) => acc + (l.clicks || 0), 0);
+      if (storageReady()) rooms.prune();
+      const totals = storageReady() ? store.totals() : null;
       const activeRoomsCount = Object.keys(db.rooms).length;
       const mem = process.memoryUsage();
 
@@ -1018,16 +885,16 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      const storageOk = !telemetry.lastPersistError;
+      const storageOk = storageReady();
       const stats = {
         status: storageOk ? "operational" : "degraded",
         version: VERSION,
         server_time: new Date().toISOString(),
         node_version: process.version,
         platform: `${process.platform}/${process.arch}`,
-        links_count: allLinks.length,
-        redirects: allLinks.length,
-        total_clicks: totalClicks,
+        links_count: totals?.links ?? null,
+        redirects: totals?.visits ?? null,
+        total_clicks: totals?.clicks ?? null,
         rooms_count: activeRoomsCount,
         rooms: activeRoomsCount,
         active_lines: activePairedLines,
@@ -1064,8 +931,8 @@ const server = http.createServer(async (req, res) => {
           },
           storage: {
             ok: storageOk,
-            status: storageOk ? "operational" : "write-failing",
-            label: "JSON link store",
+            status: storageOk ? "operational" : "unavailable",
+            label: "SQLite link and room store",
           },
         },
       };
@@ -1094,9 +961,10 @@ const server = http.createServer(async (req, res) => {
           },
           box: {
             "POST /box/rooms":
-              "open a line — { password?, files? } → { room, sender_token }",
-            "GET /box/rooms": "list live rooms (admin: x-koza-key)",
-            "GET /box/rooms/{code}": "inspect a line: staged files, lock state, fingerprint, expiry",
+              "open a room: { files, password?, transport?, idempotency_key? } or { reserve: true }",
+            "GET /box/rooms": "list live rooms: limit, cursor (admin: x-koza-key)",
+            "GET /box/rooms/{code}": "inspect room; locked rooms omit file names and fingerprint",
+            "POST /box/rooms/{code}/unlock": "verify { password } for full offer and one-use receiver_token",
             "DELETE /box/rooms/{code}": "close the line early (x-koza-token or admin key)",
             "GET /turn": "short-lived turn credentials for the webrtc handshake",
             "WS /signal": "WebRTC signaling + WebSocket relay fallback",
@@ -1133,13 +1001,6 @@ const server = http.createServer(async (req, res) => {
         if (RESERVED.has(slug)) {
           return sendJson(res, req, 409, { error: "this name is reserved" });
         }
-        if (db.links[slug]) {
-          return sendJson(res, req, 409, { error: "slug already taken" });
-        }
-      } else {
-        do {
-          slug = randomFrom(SLUG_ALPHABET, 6);
-        } while (db.links[slug] || RESERVED.has(slug));
       }
 
       const pw = typeof body.password === "string" ? body.password.trim() : "";
@@ -1171,23 +1032,28 @@ const server = http.createServer(async (req, res) => {
         clicks: 0,
         createdAt: Date.now(),
       };
-      db.links[slug] = link;
-      saveDb();
+      // Do not reserve a name before the asynchronous checks. The unique
+      // index is the arbiter, even for requests completing at the same time.
+      if (slug) {
+        if (!store.createLink(link)) return sendJson(res, req, 409, { error: "slug already taken" });
+      } else {
+        do {
+          link.slug = randomFrom(SLUG_ALPHABET, 6);
+        } while (RESERVED.has(link.slug) || !store.createLink(link));
+      }
       return sendJson(res, req, 201, { link: publicLink(link, origin, true) });
     }
 
     if (pathname === "/api/v1/links" && req.method === "GET") {
       if (!authorized(req)) return sendJson(res, req, 401, { error: "admin key required" });
-      const links = Object.values(db.links)
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, 100)
+      const links = store.listLinks(100)
         .map((l) => publicLink(l, origin, false));
       return sendJson(res, req, 200, { count: links.length, links });
     }
 
     if ((m = pathname.match(/^\/api\/v1\/links\/([^/]+)$/))) {
       const slug = decodeParam(m[1]).toLowerCase();
-      const link = db.links[slug];
+      const link = store.getLink(slug);
 
       if (req.method === "GET") {
         if (!link) return sendJson(res, req, 404, { error: "no such link" });
@@ -1197,8 +1063,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "DELETE") {
         if (!authorized(req)) return sendJson(res, req, 401, { error: "admin key required" });
         if (!link) return sendJson(res, req, 404, { error: "no such link" });
-        delete db.links[slug];
-        saveDb();
+        store.removeLink(slug);
         return sendJson(res, req, 200, { deleted: true, slug });
       }
     }
@@ -1208,11 +1073,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, req, 429, { error: "rate limit exceeded — slow down" });
       }
       const slug = decodeParam(m[1]).toLowerCase();
-      const link = db.links[slug];
+      const link = store.getLink(slug);
       if (!link) return sendJson(res, req, 404, { error: "no such link" });
-      link.clicks += 1;
-      saveDb();
-      return sendJson(res, req, 200, { slug, clicks: link.clicks });
+      return sendJson(res, req, 200, { slug, clicks: store.hit(link.id) });
     }
 
     /* POST /links/{slug}/resolve — where does THIS visitor go? Runs the link
@@ -1224,7 +1087,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, req, 429, { error: "too many attempts — try again later" });
       }
       const slug = decodeParam(m[1]).toLowerCase();
-      const link = db.links[slug];
+      const link = store.getLink(slug);
       if (!link) return sendJson(res, req, 404, { error: "no such link" });
       return sendJson(res, req, 200, { decision: await resolveLink(link, req, body) });
     }
@@ -1235,7 +1098,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, req, 429, { error: "too many password attempts — try again later" });
       }
       const slug = decodeParam(m[1]).toLowerCase();
-      const link = db.links[slug];
+      const link = store.getLink(slug);
       if (!link) return sendJson(res, req, 404, { error: "no such link" });
       const body = await readJson(req);
       const d = await resolveLink(link, req, { password: typeof body.password === "string" ? body.password : "" });
@@ -1244,100 +1107,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, req, 403, { error: "use POST /links/{slug}/resolve", decision: d.type });
     }
 
-    /* ── box rooms ── */
-    if (pathname === "/api/v1/box/rooms" && req.method === "POST") {
-      if (!allowRate(req, "rooms", 40, 60_000)) {
-        return sendJson(res, req, 429, { error: "rate limit exceeded — slow down" });
-      }
-      pruneRooms();
-      const body = await readJson(req);
-
-      if (Array.isArray(body.files) && body.files.length > MAX_FILES_PER_ROOM) {
-        return sendJson(res, req, 400, {
-          error: `too many files — max ${MAX_FILES_PER_ROOM}`,
-        });
-      }
-
-      const files = Array.isArray(body.files)
-        ? body.files.slice(0, MAX_FILES_PER_ROOM).map((f) => ({
-            name: String((f && f.name) || "file").trim().slice(0, 255) || "file",
-            size: Math.max(0, Math.round(Number(f && f.size) || 0)),
-          }))
-        : [];
-
-      let password = null;
-      if (typeof body.password === "string" && body.password.trim()) {
-        const pw = body.password.trim();
-        if (pw.length < 4) {
-          return sendJson(res, req, 400, { error: "password too short — at least 4 characters" });
-        }
-        const salt = newSalt();
-        password = { kind: "scrypt", salt, hash: await hashPass(pw, salt) };
-      } else if (body.passwordHash) {
-        return sendJson(res, req, 400, {
-          error: "passwordHash is no longer supported — send { password } instead",
-        });
-      }
-
-      let code = "";
-      do {
-        code = randomFrom(CODE_ALPHABET, 6);
-      } while (db.rooms[code]);
-
-      const createdAt = Date.now();
-      const room = {
-        code,
-        password,
-        files,
-        createdAt,
-        fingerprint: computeRoomFingerprint(code, files, createdAt),
-        senderToken: crypto.randomBytes(24).toString("hex"),
-      };
-      db.rooms[code] = room;
-      telemetry.totalRoomsCreated += 1;
-      saveDb();
-      return sendJson(res, req, 201, {
-        room: publicRoom(room, req),
-        sender_token: room.senderToken,
-      });
-    }
-
-    if (pathname === "/api/v1/box/rooms" && req.method === "GET") {
-      if (!authorized(req)) return sendJson(res, req, 401, { error: "admin key required" });
-      pruneRooms();
-      const rooms = Object.values(db.rooms)
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .map((r) => publicRoom(r, req));
-      return sendJson(res, req, 200, { count: rooms.length, rooms });
-    }
-
-    /* support both /api/v1/box/rooms/:code and /api/v1/rooms/:code */
-    if ((m = pathname.match(/^\/api\/v1\/(?:box\/)?rooms\/([^/]+)$/))) {
-      const code = decodeParam(m[1]).toUpperCase();
-      const room = db.rooms[code];
-
-      if (req.method === "GET") {
-        if (!allowRate(req, "room-lookup", 60, 60_000)) {
-          return sendJson(res, req, 429, { error: "rate limit exceeded — slow down" });
-        }
-        pruneRooms();
-        if (!room) return sendJson(res, req, 404, { error: "no such room (or it expired)" });
-        return sendJson(res, req, 200, { room: publicRoom(room, req) });
-      }
-
-      if (req.method === "DELETE") {
-        const ownToken = req.headers["x-koza-token"] || "";
-        const own =
-          room && ownToken && room.senderToken && safeEqual(room.senderToken, String(ownToken));
-        if (!authorized(req) && !own) {
-          return sendJson(res, req, 401, { error: "admin key or sender token required" });
-        }
-        if (!room) return sendJson(res, req, 404, { error: "no such room (or it expired)" });
-        delete db.rooms[code];
-        closeLine(code, "room-deleted");
-        saveDb();
-        return sendJson(res, req, 200, { deleted: true, code });
-      }
+    /* Room mutations, lookups, reservations and one-time receiver grants. */
+    if (/^\/api\/v1\/(?:box\/)?rooms(?:\/|$)/.test(pathname)) {
+      return await rooms.route(req, res, url, pathname, { readJson, sendJson, authorized, decodeParam });
     }
 
     /* ── turn credentials (coturn use-auth-secret) ── */
@@ -1359,8 +1131,8 @@ const server = http.createServer(async (req, res) => {
     /* ── the redirect itself ── */
     if (req.method === "GET" && !pathname.startsWith("/api/")) {
       const slug = pathname.slice(1).toLowerCase();
-      if (slug && !RESERVED.has(slug) && SLUG_RE.test(slug) && db.links[slug]) {
-        const link = db.links[slug];
+      const link = SLUG_RE.test(slug) && !RESERVED.has(slug) && store.getLink(slug);
+      if (link) {
         const d = await resolveLink(link, req, { query: url.search.slice(1) });
         if (d.type === "redirect") {
           res.writeHead(302, { location: d.url, "cache-control": "no-store", ...SECURITY_HEADERS });
@@ -1380,6 +1152,10 @@ const server = http.createServer(async (req, res) => {
 
     return sendJson(res, req, 404, { error: "not found" });
   } catch (err) {
+    if (err instanceof StorageError) {
+      if (!shuttingDown) storageFailure(err);
+      return sendJson(res, req, 503, { error: err.message });
+    }
     if (err instanceof HttpError) {
       return sendJson(res, req, err.status, { error: err.message });
     }
@@ -1421,10 +1197,8 @@ async function joinLine(ws, msg) {
     return sendWs(ws, { type: "error", reason: "bad-join" });
   }
 
-  const room = db.rooms[code];
-  if (!room || Date.now() - room.createdAt > ROOM_TTL_MS) {
-    delete db.rooms[code];
-    closeLine(code, "no-room");
+  const room = rooms.getLiveRoom(code);
+  if (!room || !room.files.length) {
     return sendWs(ws, { type: "error", reason: "no-room" });
   }
 
@@ -1432,7 +1206,7 @@ async function joinLine(ws, msg) {
     if (!safeEqual(room.senderToken, String(msg.token || ""))) {
       return sendWs(ws, { type: "error", reason: "wrong-token" });
     }
-  } else if (room.password && !(await verifyPass(room.password, String(msg.password ?? "")))) {
+  } else if (room.password && !rooms.takeGrant(room, msg.receiverToken) && !(await verifyPass(room.password, String(msg.password ?? "")))) {
     return sendWs(ws, { type: "error", reason: "wrong-password" });
   }
 
@@ -1440,7 +1214,7 @@ async function joinLine(ws, msg) {
    * ran with no profile), or the room may have been deleted / expired. A
    * closed socket registered here would linger in the line forever. */
   if (ws.readyState !== 1 || ws.profile) return;
-  if (db.rooms[code] !== room) {
+  if (rooms.getLiveRoom(code) !== room) {
     return sendWs(ws, { type: "error", reason: "no-room" });
   }
 
@@ -1679,7 +1453,10 @@ wss.on("connection", (ws, req) => {
 
     if (!ws.profile) {
       if (msg && (msg.type === "join" || msg.type === "join-lane")) {
-        void joinLine(ws, msg);
+        void joinLine(ws, msg).catch(() => {
+          sendWs(ws, { type: "error", reason: "service-busy" });
+          ws.close(1013, "service-busy");
+        });
       } else {
         sendWs(ws, { type: "error", reason: "join first" });
       }
@@ -1730,7 +1507,7 @@ server.on("upgrade", (req, socket, head) => {
   const url = parseRequestUrl(req.url);
   /* a client resetting mid-handshake must not raise an unhandled 'error' */
   socket.on("error", () => {});
-  if (!url || url.pathname.replace(/\/+$/, "") !== "/signal") return socket.destroy();
+  if (!storageReady() || !url || url.pathname.replace(/\/+$/, "") !== "/signal") return socket.destroy();
   if (!allowRate(req, "ws-connect", 240, 60_000)) {
     socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
     return socket.destroy();
@@ -1741,6 +1518,7 @@ server.on("upgrade", (req, socket, head) => {
 
 /* ── boot ───────────────────────────────────────────────────────────── */
 loadDb();
+if (storageReady()) rooms.start();
 server.listen(PORT, env("KOZA_BIND_HOST") || undefined, () => {
   wsServerListening = true;
   console.log(`[koza v${VERSION}] listening on :${server.address().port}  ·  data: ${DATA_FILE}`);
@@ -1748,14 +1526,25 @@ server.listen(PORT, env("KOZA_BIND_HOST") || undefined, () => {
   if (!ADMIN_KEY) console.warn("[koza] KOZA_ADMIN_KEY empty — admin endpoints are disabled");
 });
 
-/* Ctrl+C in dev used to skip the final flush and lose recent clicks/links. */
-let shuttingDown = false;
+// No background snapshots can race shutdown: close admission, drain
+// request handlers, persist final telemetry, then release the database.
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  saveDbSync();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500).unref();
+  clearInterval(limitTimer);
+  rooms.stop();
+  saveDb();
+  store?.drain();
+  server.close(() => {
+    try {
+      store?.close();
+    } catch (error) {
+      storageFailure(error);
+    }
+    if (telemetry.lastPersistError) process.exitCode = 1;
+  });
+  for (const ws of wss.clients) ws.terminate();
+  setTimeout(() => server.closeAllConnections(), 5000).unref();
 }
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
