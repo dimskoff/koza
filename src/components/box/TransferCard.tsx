@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { ArrowRight, Check, Copy, KeyRound, Plus, QrCode, RotateCcw, Timer, X, Zap } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  ArrowRight, Check, Copy, Eye, EyeOff, KeyRound, Link2, Plus, QrCode, Radio,
+  RotateCcw, Timer, X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
 import { useHydrated } from "@/lib/use-hydrated";
 import { QrDialog } from "../koza/QrCode";
 import { useTransferGuard } from "../transition";
-import { FileGlyph, FingerprintHover, PeerSpin, ScanSweep } from "./visuals";
+import { Headline } from "../Headline";
+import { boxSwitchClass, FileGlyph, FingerprintHover, PeerSpin } from "./visuals";
+import styles from "./Sender.module.css";
 import { ReceiversList } from "./ReceiversList";
 import { type BoxFile, fmtEta, prettySize, shortLinkOf } from "./lib";
 import {
@@ -48,31 +52,87 @@ function OpenLine({ creating, invalidPassword, onOpen }: {
 
   return (
     <>
-      <p role="status" id="box-lifetime" data-testid="box-lifetime" className="text-xs leading-relaxed text-[var(--kz-ash)]">
-        {lifetime ? `This line expires ${lifetime} after opening. Transfers stop at expiry.`
+      <p role="status" id="box-lifetime" data-testid="box-lifetime" className="flex items-start gap-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+        <Timer aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <span>{lifetime ? `Expires ${lifetime} after opening. Transfers stop at expiry.`
           : lifetime === undefined ? "Checking how long this line will stay open…"
           : <>Could not check the room lifetime.{" "}
             <button type="button" className="underline" onClick={() => {
               setLifetime(undefined);
               setAttempt((n) => n + 1);
-            }}>Try again</button></>}
+            }}>Try again</button></>}</span>
       </p>
       <button
         onClick={onOpen}
         data-testid="box-create"
         aria-describedby="box-lifetime"
         disabled={creating || invalidPassword || !lifetime}
-        className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+        className="kz-cta mt-4 flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-[15px] disabled:cursor-not-allowed disabled:opacity-60"
       >
-        <Zap className="h-4 w-4" />
         {creating ? "Creating room…" : "Open line"}
-        <ArrowRight className="h-4 w-4" />
+        <ArrowRight aria-hidden className="size-4" />
       </button>
     </>
   );
 }
 
-export function TransferCard() {
+function PasswordInput({ password, invalid, onChange }: {
+  password: string;
+  invalid: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="pb-3">
+      <div className="kz-inset flex items-center gap-2 pl-3">
+        <input data-testid="box-password" value={password}
+          onChange={(e) => onChange(e.target.value)} type={shown ? "text" : "password"}
+          placeholder="Room password" aria-label="Room password" required
+          aria-invalid={invalid} aria-describedby="box-password-hint" autoComplete="new-password"
+          className="h-11 min-w-0 flex-1 bg-transparent text-base placeholder:text-[var(--kz-smoke)]" />
+        <button type="button" className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
+          onClick={() => setShown(!shown)} aria-label={shown ? "Hide password" : "Show password"}>
+          {shown ? <EyeOff className="size-[18px]" /> : <Eye className="size-[18px]" />}
+        </button>
+      </div>
+      <p id="box-password-hint" className="mt-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+        {passwordHint} Share the password separately.
+      </p>
+    </div>
+  );
+}
+
+/** A small, local folder mark. The two sheets lift when the drop target is active. */
+function DropMark() {
+  return (
+    <svg viewBox="0 0 124 90" fill="none" aria-hidden className={styles.mark}>
+      <defs>
+        <linearGradient id="folder-face" x1="62" y1="31" x2="62" y2="83" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#ff9d8b" />
+          <stop offset="1" stopColor="var(--kz-coral)" />
+        </linearGradient>
+      </defs>
+      <path d="M17 29a7 7 0 0 1 7-7h23l8 7h45a7 7 0 0 1 7 7v38H17Z" fill="#bf514a" />
+      <g className={styles.sheets}>
+        <g transform="rotate(-12 55 42)">
+          <rect x="30" y="12" width="46" height="57" rx="5" fill="#dfd5d3" />
+          <path d="M38 22h28M38 28h23M38 34h17" stroke="#998f8c" strokeWidth="2" strokeLinecap="round" />
+        </g>
+        <g transform="rotate(10 75 37)">
+          <rect x="54" y="7" width="42" height="56" rx="5" fill="#fff9f5" />
+          <rect x="59" y="12" width="32" height="26" rx="2" fill="#ffdad1" />
+          <circle cx="67" cy="19" r="3.5" fill="#fd826f" />
+          <path d="M59 34l9-10 5 5 7-11 11 12v8H59Z" fill="#b14e48" />
+        </g>
+      </g>
+      <path d="M13 44a7 7 0 0 1 7-8h84a7 7 0 0 1 7 8l-5 32a8 8 0 0 1-8 7H26a8 8 0 0 1-8-7Z"
+        fill="url(#folder-face)" stroke="#ffb5a5" strokeWidth="1.25" />
+      <path d="M62 68V50m-8 8 8-8 8 8" stroke="#7d302b" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function TransferCard({ receiveForm }: { receiveForm: ReactNode }) {
   const hydrated = useHydrated();
   const canDirect = hydrated && typeof RTCPeerConnection === "function";
   const [staged, setStaged] = useState<StagedItem[]>([]);
@@ -85,7 +145,7 @@ export function TransferCard() {
   const [directOnly, setDirectOnly] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [view, setView] = useState(emptyView);
-  const [linkCopied, setLinkCopied] = useState(false);
+  const [copied, setCopied] = useState<"code" | "link" | null>(null);
   const [errorReason, setErrorReason] = useState("");
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -122,7 +182,7 @@ export function TransferCard() {
       setView(emptyView);
       setStage("collect");
       setQrOpen(false);
-      setLinkCopied(false);
+      setCopied(null);
       setErrorReason("This line expired. Open a new line to share these files again.");
     });
   }, [live, offer]);
@@ -154,7 +214,7 @@ export function TransferCard() {
       setStage("collect");
       setView(emptyView);
       setQrOpen(false);
-      setLinkCopied(false);
+      setCopied(null);
       setPassword("");
     };
     window.addEventListener("pagehide", leave);
@@ -183,7 +243,6 @@ export function TransferCard() {
       file,
       meta: { id: requestKey(), name: file.name, size: file.size, type: file.type || "application/octet-stream" },
     }))]);
-    toast.success(`${accepted.length} file${accepted.length === 1 ? "" : "s"} staged`);
   };
 
   const removeStagedFile = (id: string) => {
@@ -243,7 +302,7 @@ export function TransferCard() {
       setView(emptyView);
       setOffer(null);
       setStage("collect");
-      setLinkCopied(false);
+      setCopied(null);
       setSkipped([]);
       if (reset) {
         setStaged([]);
@@ -260,332 +319,269 @@ export function TransferCard() {
     }
   };
 
-  const copyInvite = async () => {
+  const copyInvite = async (target: "code" | "link") => {
     const id = generation.current;
-    if (!(await copyText(invite)) || id !== generation.current || !session.current) return;
-    setLinkCopied(true);
+    if (!(await copyText(target === "link" ? invite : code)) || id !== generation.current || !session.current) return;
+    setCopied(target);
     if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-    copiedTimer.current = window.setTimeout(() => setLinkCopied(false), 1600);
+    copiedTimer.current = window.setTimeout(() => setCopied(null), 1600);
   };
 
+  const collecting = stage === "collect" || creating;
+  const empty = files.length === 0;
+  const fileSummary = `${files.length} file${files.length === 1 ? "" : "s"} · ${prettySize(totalBytes)}`;
+  const heading = stage === "closing" ? "Closing room…"
+    : stage === "close-error" ? "Closure not confirmed"
+    : anyActive ? "Sending files."
+    : rows.length && rows.every((r) => r.status === "done") ? "Transfer complete."
+    : view.lobby === "ready" ? "Your link is ready."
+    : "Your transfer.";
+
   return (
-    <div className="kz-edge w-full max-w-xl" id="transfer">
-      {/* stage strip */}
-      <div className="flex items-center justify-between border-b border-[var(--kz-hairline)] px-5 py-3">
-        <span className="kz-mono text-[11px] uppercase tracking-wider text-[var(--kz-smoke)]">
-          {stage === "collect" && "01 · stage files"}
-          {live && (anyActive ? "03 · sending" : "02 · line open")}
-          {creating && "02 · creating room"}
-          {stage === "closing" && "Closing room…"}
-          {stage === "close-error" && "Closure not confirmed"}
-        </span>
-
-        <span className="flex items-center gap-3">
-          {live && fingerprint && <FingerprintHover fingerprint={fingerprint} />}
-          {live && (
-            <span className="kz-mono flex items-center gap-1.5 text-[11px] text-[var(--kz-smoke)]">
-              <Timer className="h-3.5 w-3.5" />
-              {fmtEta(remaining)} left
-            </span>
-          )}
-        </span>
-      </div>
-
-      {/* ── COLLECT / READY ─────────────────────────────────────── */}
-      {(stage === "collect" || creating) && (
-        <fieldset className="min-w-0 p-5 sm:p-6" disabled={creating} aria-busy={creating}>
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (!creating) setDragging(true);
+    <>
+      {collecting ? <Headline product="box" /> : (
+        <h1 className="text-center text-[28px] leading-tight font-semibold tracking-tight sm:text-[32px]">
+          {heading}
+        </h1>
+      )}
+      <div className="kz-edge mt-8 w-full" id="transfer">
+        {collecting && (
+          <fieldset
+            className={`min-w-0 rounded-[inherit] ${dragging ? styles.dragging : ""}`}
+            disabled={creating}
+            aria-busy={creating}
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!creating && event.dataTransfer.types.includes("Files")) setDragging(true);
             }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              addFiles(e.dataTransfer.files);
-            }}
-            onClick={() => { if (!creating) inputRef.current?.click(); }}
-            onKeyDown={(e) => {
-              if (!creating && (e.key === "Enter" || e.key === " ")) {
-                e.preventDefault();
-                inputRef.current?.click();
+            onDragLeave={(event) => {
+              if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+                setDragging(false);
               }
             }}
-            role="button"
-            tabIndex={creating ? -1 : 0}
-            aria-disabled={creating}
-            aria-label="Drop files here or press Enter to browse"
-            className={`kz-inset relative flex cursor-pointer flex-col items-center justify-center border border-dashed border-[var(--kz-hairline-strong)] px-6 py-9 text-center transition-colors duration-150 ${
-              dragging
-                ? "!border-[var(--kz-coral)] bg-[rgba(255,99,99,0.06)]"
-                : "hover:bg-white/[0.05]"
-            }`}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              addFiles(event.dataTransfer.files);
+            }}
           >
-            <div
-              className={`mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--kz-hairline)] bg-white/[0.04] transition-transform duration-150 ${
-                dragging ? "scale-110" : ""
-              }`}
-              aria-hidden="true"
-            >
-              <Zap className="h-5 w-5 text-[var(--kz-coral)]" />
-            </div>
-            <p className="text-[16px] font-medium text-[var(--kz-mist)]">Drop files here</p>
-            <p className="kz-mono mt-1 text-[12px] text-[var(--kz-smoke)]">
-              or press to browse · up to {MAX_FILES} files per transfer
-            </p>
-            <input
-              ref={inputRef}
-              data-testid="box-files"
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                addFiles(e.target.files);
-                e.target.value = "";
-              }}
-              aria-hidden="true"
-              tabIndex={-1}
-            />
-          </div>
-
-          {skipped.length > 0 && (
-            <p className="mt-3 break-words text-sm text-amber-200" role="alert">
-              Limit: {MAX_FILES} files. Not added: {skipped.join(", ")}. Send these in a separate transfer.
-            </p>
-          )}
-          {/* Staged files list */}
-          {files.length > 0 && (
-            <ul className="mt-4 space-y-2" aria-label="Staged files">
-              <AnimatePresence initial={false}>
-                {files.map((f) => (
-                  <motion.li
-                    key={f.id}
-                    layout
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.18 }}
-                    className="kz-inset flex items-center gap-3 px-3 py-2.5"
-                  >
-                    <FileGlyph name={f.name} />
-                    <div className="min-w-0 flex-1">
-                      <p className="kz-mono truncate text-[13px] text-[var(--kz-mist)]">
-                        {f.name}
-                      </p>
-                      <p className="kz-mono mt-0.5 text-[11px] text-[var(--kz-smoke)]">
-                        {prettySize(f.size)}
-                      </p>
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeStagedFile(f.id);
-                      }}
-                      className="kz-ghost-btn shrink-0 cursor-pointer rounded-lg p-1.5"
-                      aria-label={`Remove ${f.name}`}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </motion.li>
-                ))}
-              </AnimatePresence>
-            </ul>
-          )}
-
-          {/* Password + Open Line CTA */}
-          {files.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25 }}
-              className="mt-5 space-y-4"
-            >
-              <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
-                <input type="checkbox" data-testid="box-password-toggle" checked={protect}
-                  onChange={(e) => { changed(); setPassword(""); setProtect(e.target.checked); }} />
-                Protect the room with a password
-              </label>
-              {protect && (
-                <div>
-                  <div className="kz-inset flex items-center gap-2.5 px-3.5 py-3">
-                    <KeyRound className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
-                    <input data-testid="box-password" value={password}
-                      onChange={(e) => { changed(); setPassword(e.target.value); }} type="password"
-                      placeholder="Room password" aria-label="Room password" required
-                      aria-invalid={invalidPassword} aria-describedby="box-password-hint" autoComplete="new-password"
-                      className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]" />
-                  </div>
-                  <p id="box-password-hint" className="mt-2 text-xs text-[var(--kz-ash)]">
-                    {passwordHint} Share the password separately.
+            <span className="sr-only" role="status">{!empty && `Selected: ${fileSummary}`}</span>
+            <input ref={inputRef} data-testid="box-files" type="file" multiple hidden
+              onChange={(event) => {
+                addFiles(event.target.files);
+                event.target.value = "";
+              }} />
+            {empty ? (
+              <button type="button" className={styles.drop}
+                aria-label="Drop files here or press Enter to browse. Choose files"
+                onClick={() => inputRef.current?.click()}>
+                <DropMark />
+                <span className="mt-3 text-xl font-semibold tracking-tight sm:text-[22px]">
+                  {dragging ? "Release to add files" : "Drop files here"}
+                </span>
+                <span className="mt-1 text-sm text-[var(--kz-ash)]">Up to {MAX_FILES} files per transfer</span>
+                <span className="kz-cta mt-5 flex min-h-11 items-center gap-2 px-5 text-[15px]">
+                  <Plus className="size-[18px]" aria-hidden /> Choose files
+                </span>
+              </button>
+            ) : (
+              <div className="p-4 sm:px-6 sm:py-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-[15px] font-semibold sm:text-base">{fileSummary}</h2>
+                  <button type="button"
+                    className="kz-ghost-btn flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 px-2.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                    aria-label="Drop files here or press Enter to browse. Add files"
+                    disabled={files.length >= MAX_FILES}
+                    onClick={() => inputRef.current?.click()}>
+                    <Plus className="size-4" aria-hidden />
+                    {files.length >= MAX_FILES ? "Limit reached" : "Add files"}
+                  </button>
+                </div>
+                {skipped.length > 0 && (
+                  <p className="my-2 text-sm text-amber-200 [overflow-wrap:anywhere]" role="alert">
+                    Limit: {MAX_FILES} files. Not added: {skipped.join(", ")}. Send these in a separate transfer.
+                  </p>
+                )}
+                <ul className="kz-scroll max-h-52 divide-y divide-[var(--kz-hairline)] overflow-y-auto"
+                  aria-label="Staged files">
+                  {files.map((f) => (
+                    <li key={f.id} className="flex min-w-0 items-center gap-3 py-2">
+                      <FileGlyph name={f.name} />
+                      <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
+                        <p title={f.name} className="min-w-0 flex-1 truncate text-sm font-medium" dir="auto">
+                          {f.name}
+                        </p>
+                        <p className="shrink-0 text-[13px] text-[var(--kz-smoke)] tabular-nums">
+                          {prettySize(f.size)}
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => removeStagedFile(f.id)}
+                        className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
+                        aria-label={`Remove ${f.name}`}>
+                        <X className="size-[18px]" aria-hidden />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-2 border-y border-[var(--kz-hairline)] pt-1 pb-4">
+                  <label className="flex min-h-12 cursor-pointer items-center gap-3 text-[15px] font-medium">
+                    <KeyRound className="size-[18px] shrink-0 text-[var(--kz-ash)]" aria-hidden />
+                    <span className="flex-1">Protect with a password</span>
+                    <input type="checkbox" className={boxSwitchClass} data-testid="box-password-toggle" checked={protect}
+                      onChange={(e) => { changed(); setPassword(""); setProtect(e.target.checked); }} />
+                  </label>
+                  {protect && (
+                    <PasswordInput password={password} invalid={invalidPassword}
+                      onChange={(value) => { changed(); setPassword(value); }} />
+                  )}
+                  <label className="flex min-h-12 cursor-pointer items-center gap-3 text-[15px] font-medium">
+                    <Radio className="size-[18px] shrink-0 text-[var(--kz-ash)]" aria-hidden />
+                    <span className="flex-1">Direct connections only</span>
+                    <input type="checkbox" className={boxSwitchClass} checked={directOnly}
+                      disabled={!canDirect} data-testid="box-direct-only"
+                      aria-describedby="box-sender-transport-note"
+                      onChange={(e) => { changed(); setDirectOnly(e.target.checked); }} />
+                  </label>
+                  <p id="box-sender-transport-note" className="text-[13px] leading-5 text-[var(--kz-ash)] sm:pl-[30px]">
+                    {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
+                      : directOnly
+                      ? "No relay. If a direct connection fails, the transfer stops."
+                      : "Opening this line allows a relay to carry files if a direct connection fails."}
+                    {" "}Koza receives file names and sizes to create the offer.
                   </p>
                 </div>
-              )}
-              <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
-                <input type="checkbox" checked={directOnly} disabled={!canDirect} data-testid="box-direct-only"
-                  aria-describedby="box-sender-transport-note"
-                  onChange={(e) => { changed(); setDirectOnly(e.target.checked); }} />
-                Direct connections only
-              </label>
-              <p id="box-sender-transport-note" className="text-xs leading-relaxed text-[var(--kz-ash)]">
-                {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
-                  : directOnly
-                  ? "File data will not use relays. If a direct connection is unavailable, the transfer will stop."
-                  : "By opening this line you allow file data to pass through a relay while a direct connection is unavailable."}
-                {" "}The service receives file names and sizes to create the offer.
-              </p>
-              {errorReason && <p role="alert" className="text-sm text-[var(--kz-coral)]">{errorReason}</p>}
-              <OpenLine creating={creating} invalidPassword={invalidPassword} onOpen={startTransfer} />
-            </motion.div>
-          )}
-        </fieldset>
-      )}
-
-      {/* ── LINE OPEN: link + every friend who joined ───────────── */}
-      {live && (
-        <div className="p-5 sm:p-6">
-          <div className="kz-inset flex items-center justify-between gap-2 p-2 pl-3.5">
-            <button
-              onClick={copyInvite}
-              className="kz-mono flex min-w-0 flex-1 cursor-pointer items-baseline text-left text-[15px] font-medium tracking-tight"
-              title="Click to copy link"
-            >
-              <span className="min-w-0 truncate text-[var(--kz-ash)]">{invite.replace(/^https?:\/\//, "").slice(0, -code.length)}</span>
-              <span className="shrink-0 select-all text-[var(--kz-coral)]" data-testid="box-code">{code}</span>
-            </button>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                onClick={() => setQrOpen(true)}
-                className="kz-ghost-btn flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--kz-ash)] hover:bg-white/[0.06] hover:text-[var(--kz-mist)]"
-                aria-label="Show QR code"
-                title="QR code"
-              >
-                <QrCode className="h-4 w-4" />
-              </button>
-              <button
-                onClick={copyInvite}
-                className="kz-cta flex h-9 cursor-pointer items-center gap-1.5 rounded-[9px] px-3.5 text-[12.5px]"
-              >
-                {linkCopied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" /> Copy
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {offer && (
-            <p className="mt-3 text-xs leading-relaxed text-[var(--kz-ash)]">
-              Keep this tab open. Expires <time dateTime={new Date(offer.expiresAt).toISOString()}>{new Date(offer.expiresAt).toLocaleString()}</time>.
-              {" "}{offer.directOnly ? "Direct only." : "Relay allowed."}{offer.protected && " Password required."}
-            </p>
-          )}
-          {view.lobby !== "ready" && (
-            <div className="mt-3 text-sm text-[var(--kz-ash)]" role="status">
-              {view.lobby === "offline" ? (
-                <>
-                  <p>{view.reason || "The lobby is offline."} Existing transfers may continue.</p>
-                  <button className="kz-neutral-btn mt-2 flex items-center gap-2 p-2" onClick={() => session.current?.connect()}>
-                    <RotateCcw className="h-4 w-4" /> Reconnect this line
-                  </button>
-                </>
-              ) : view.lobby === "retrying" ? "Reconnecting…" : "Connecting to the lobby…"}
-            </div>
-          )}
-
-          <div className="mt-4">
-            <AnimatePresence mode="wait" initial={false}>
-              {rows.length === 0 ? view.lobby === "ready" && (
-                <motion.div
-                  key="scan"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.24 }}
-                  className="kz-inset flex flex-col items-center px-4 py-6 text-center"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <PeerSpin />
-                    <p className="text-[14px] font-medium text-[var(--kz-mist)]">
-                      Looking for peers
-                    </p>
-                  </div>
-                  <div className="mt-3.5">
-                    <ScanSweep />
-                  </div>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="list"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.24 }}
-                >
-                  <ReceiversList rows={rows} total={totalBytes} />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--kz-hairline)] pt-3">
-            <span className="kz-mono text-[11px] text-[var(--kz-smoke)]">
-              {files.length} file{files.length > 1 ? "s" : ""} · {prettySize(totalBytes)}
-              {rows.length > 0 &&
-                ` · ${deliveredCount} verified${activeCount ? ` · ${activeCount} active` : ""}`}
-            </span>
-            <button
-              onClick={() => void closeLine(false)}
-              data-testid="box-close"
-              className="kz-mono flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] text-[var(--kz-ash)] transition-colors hover:bg-white/[0.05] hover:text-[var(--kz-coral)]"
-            >
-              <X className="h-3.5 w-3.5" />
-              Close line
-            </button>
-          </div>
-
-          {/* once someone has the files, offer a fresh start (closes this line) */}
-          <AnimatePresence initial={false}>
-            {deliveredCount > 0 && !anyActive && (
-              <motion.div
-                key="new"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.26, ease: [0.32, 0.72, 0, 1] }}
-                className="overflow-hidden"
-              >
-                <button
-                  onClick={() => void closeLine(true)}
-                  className="kz-neutral-btn mt-3 flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm"
-                >
-                  <Plus className="h-4 w-4" /> New transfer
-                </button>
-              </motion.div>
+                {errorReason && <p role="alert" className="mt-3 text-sm text-[var(--kz-coral)]">{errorReason}</p>}
+                <div className="pt-4">
+                  <OpenLine creating={creating} invalidPassword={invalidPassword} onOpen={startTransfer} />
+                </div>
+              </div>
             )}
-          </AnimatePresence>
-        </div>
-      )}
+          </fieldset>
+        )}
+        {collecting && empty && receiveForm}
 
-      {stage === "closing" && (
-        <p role="status" className="p-5 text-sm text-[var(--kz-ash)]">Sharing stopped. Confirming closure…</p>
-      )}
-      {stage === "close-error" && (
-        <div className="p-5">
-          <p role="alert" className="text-sm leading-relaxed">
-            Sharing stopped on this device, but the room may still be listed until it expires. {errorReason}
-          </p>
-          <button onClick={() => void closeLine(resetAfterClose.current)}
-            data-testid="box-retry-close" className="kz-neutral-btn mt-4 flex w-full items-center justify-center gap-2 p-3 text-sm">
-            <RotateCcw className="h-4 w-4" /> Retry closing
-          </button>
-        </div>
-      )}
-      {qrOpen && code && <QrDialog value={invite} room onClose={() => setQrOpen(false)} />}
-    </div>
+        {live && offer && (
+          <div className="p-4 sm:px-6 sm:py-5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              <div className="flex items-center gap-1">
+                <span className="hidden text-sm text-[var(--kz-ash)] min-[360px]:inline">
+                  <span className="sm:hidden">Code</span>
+                  <span className="hidden sm:inline">Room code</span>
+                </span>
+                <button onClick={() => void copyInvite("code")} type="button"
+                  className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-white/5"
+                  aria-label={`Copy room code ${code}`}>
+                  <span className="kz-mono select-all text-lg font-semibold tracking-widest" data-testid="box-code">{code}</span>
+                  {copied === "code"
+                    ? <Check className="size-4 text-emerald-400" aria-hidden />
+                    : <Copy className="size-4 text-[var(--kz-smoke)]" aria-hidden />}
+                </button>
+              </div>
+              <span className="flex items-center gap-1.5 text-sm text-[var(--kz-ash)] tabular-nums">
+                <Timer className="size-4" aria-hidden />
+                <time dateTime={new Date(offer.expiresAt).toISOString()} title={new Date(offer.expiresAt).toLocaleString()}>
+                  {fmtEta(remaining)} left
+                </time>
+              </span>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => void copyInvite("link")}
+                className="kz-inset flex h-12 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[15px] sm:flex-1"
+                title={invite} aria-label={`Copy ${invite}`}>
+                <Link2 aria-hidden className="size-[18px] shrink-0 text-[var(--kz-smoke)]" />
+                <span className="flex min-w-0">
+                  <span className="truncate">{invite.replace(/^https?:\/\//, "").slice(0, -code.length)}</span>
+                  <span className="shrink-0 font-semibold text-[var(--kz-coral)]">{code}</span>
+                </span>
+              </button>
+              <button type="button" onClick={() => void copyInvite("link")}
+                className="kz-cta flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 px-4 text-sm sm:min-w-32 sm:flex-none">
+                {copied === "link" ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
+                {copied === "link" ? "Copied" : "Copy link"}
+              </button>
+              <button type="button" onClick={() => setQrOpen(true)}
+                className="kz-ghost-btn grid size-12 shrink-0 cursor-pointer place-items-center border border-[var(--kz-hairline-strong)]"
+                aria-label="Show QR code" title="QR code">
+                <QrCode className="size-5" aria-hidden />
+              </button>
+              <span role="status" className="sr-only">
+                {copied === "code" ? "Room code copied" : copied === "link" ? "Link copied" : ""}
+              </span>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <p className="text-[13px] leading-5 text-[var(--kz-ash)]">
+                {offer.directOnly ? "Direct only" : "Relay allowed"}
+                {offer.protected && " · Password required"}
+                <span className="block sm:inline">
+                  <span className="hidden sm:inline"> · </span>
+                  Expires {new Date(offer.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </p>
+              {fingerprint && <FingerprintHover fingerprint={fingerprint} />}
+            </div>
+
+            {view.lobby !== "ready" && (
+              <div className="mt-4 text-sm text-[var(--kz-ash)]" role="status">
+                {view.lobby === "offline" ? (
+                  <>
+                    <p>{view.reason || "The lobby is offline."} Existing transfers may continue.</p>
+                    <button className="kz-neutral-btn mt-2 flex min-h-11 cursor-pointer items-center gap-2 px-4" onClick={() => session.current?.connect()}>
+                      <RotateCcw className="size-4" aria-hidden /> Reconnect this line
+                    </button>
+                  </>
+                ) : view.lobby === "retrying" ? "Reconnecting…" : "Connecting to the lobby…"}
+              </div>
+            )}
+
+            <div className="mt-3 border-y border-[var(--kz-hairline)]">
+              {rows.length ? (
+                <ReceiversList rows={rows} total={totalBytes} />
+              ) : view.lobby === "ready" && (
+                <div role="status" className="flex items-center gap-3 pt-5 text-[15px] font-medium">
+                  <PeerSpin size={18} />
+                  Looking for peers
+                </div>
+              )}
+              <p className={`pb-5 text-sm text-[var(--kz-ash)] ${rows.length ? "" : view.lobby === "ready" ? "mt-1 pl-[30px]" : "pt-4"}`}>
+                Keep this tab open while sharing.
+              </p>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
+              <p className="py-2 text-sm text-[var(--kz-ash)]">
+                {fileSummary}
+                {rows.length > 0 && ` · ${deliveredCount} verified${activeCount ? ` · ${activeCount} active` : ""}`}
+              </p>
+              <button type="button" onClick={() => void closeLine(false)} data-testid="box-close"
+                className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm font-medium text-[var(--kz-ash)] hover:bg-white/5 hover:text-[var(--kz-coral)]">
+                <X className="size-4" aria-hidden /> Close line
+              </button>
+            </div>
+            {deliveredCount > 0 && !anyActive && (
+              <button type="button" onClick={() => void closeLine(true)}
+                className="kz-neutral-btn mt-3 flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm">
+                <Plus className="size-4" aria-hidden /> New transfer
+              </button>
+            )}
+          </div>
+        )}
+
+        {stage === "closing" && (
+          <p role="status" className="p-6 text-[15px] text-[var(--kz-ash)]">Sharing stopped. Confirming closure…</p>
+        )}
+        {stage === "close-error" && (
+          <div className="p-5">
+            <p role="alert" className="text-[15px] leading-relaxed">
+              Sharing stopped on this device, but the room may still be listed until it expires. {errorReason}
+            </p>
+            <button type="button" onClick={() => void closeLine(resetAfterClose.current)}
+              data-testid="box-retry-close" className="kz-neutral-btn mt-4 flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 p-3 text-sm">
+              <RotateCcw className="size-4" aria-hidden /> Retry closing
+            </button>
+          </div>
+        )}
+        {qrOpen && code && <QrDialog value={invite} room onClose={() => setQrOpen(false)} />}
+      </div>
+    </>
   );
 }

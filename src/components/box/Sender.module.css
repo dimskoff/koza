@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.drop {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  cursor: pointer;
+  border-radius: 15px 15px 0 0;
+  padding: clamp(24px, 4vw, 36px) 16px;
+  background: radial-gradient(ellipse at 50% 20%, rgb(255 117 111 / 8%), transparent 58%);
+}
+.drop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(circle, rgb(255 255 255 / 12%) .8px, transparent 1px);
+  background-position: center;
+  background-size: 15px 15px;
+  mask-image: radial-gradient(ellipse 66% 80% at 50% 10%, #000 14%, transparent 95%);
+}
+.mark {
+  width: clamp(88px, 14vw, 110px);
+  height: auto;
+  filter: drop-shadow(0 6px 6px rgb(0 0 0 / 16%));
+  overflow: visible;
+}
+.sheets {
+  transition: transform 180ms ease-out;
+}
+.drop:hover .sheets,
+.drop:focus-visible .sheets,
+.dragging .sheets {
+  transform: translateY(-5px);
+}
+.dragging {
+  outline: 2px dashed var(--kz-coral);
+  outline-offset: -6px;
+  background-color: rgb(255 117 111 / 6%);
+}

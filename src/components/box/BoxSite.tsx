@@ -2,6 +2,7 @@
 "use client";
 
 import { useState } from "react";
+import { ArrowDownToLine, ArrowRight } from "lucide-react";
 import contract from "../../../server/contract.json";
 import { roomUrlOf } from "@/lib/site";
 import { Headline } from "../Headline";
@@ -18,34 +19,51 @@ function RoomCodeForm() {
   const normalized = code.trim().toUpperCase();
   const { roomCodeLength, roomCodeAlphabet } = contract;
   const valid = normalized.length === roomCodeLength && [...normalized].every((c) => roomCodeAlphabet.includes(c));
+  const invalid = normalized.length === roomCodeLength && !valid;
+
   return (
-    <details className="mt-4 text-sm text-[var(--kz-ash)]">
-      <summary className="mx-auto w-fit cursor-pointer rounded p-1">Receive with a room code</summary>
-      <form
-        className="kz-inset mx-auto mt-2 flex max-w-sm items-center gap-2 p-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (valid) window.location.assign(roomUrlOf(normalized));
-        }}
-      >
-        <label htmlFor="kz-room-code" className="sr-only">{roomCodeLength}-character room code</label>
-        <input
-          id="kz-room-code"
-          value={code}
-          onChange={(event) => setCode(event.target.value.toUpperCase())}
-          placeholder="Room code"
-          spellCheck={false}
-          autoComplete="off"
-          maxLength={roomCodeLength}
-          aria-invalid={normalized.length === roomCodeLength && !valid}
-          className="kz-mono min-w-0 flex-1 rounded px-2 py-2 text-base uppercase tracking-widest text-[var(--kz-mist)]"
-        />
-        <button type="submit" className="kz-cta shrink-0 px-4 py-2 disabled:opacity-60" disabled={!valid}>Join room</button>
-      </form>
-      {normalized.length === roomCodeLength && !valid && (
-        <p role="alert" className="mt-2 text-center text-xs">Check the {roomCodeLength} characters against the sender’s code.</p>
+    <form
+      className="border-t border-[var(--kz-hairline)] px-4 py-4 sm:px-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) window.location.assign(roomUrlOf(normalized));
+      }}
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <label htmlFor="kz-room-code" className="flex items-center justify-center gap-2 text-sm font-medium">
+          <ArrowDownToLine aria-hidden className="size-4 text-[var(--kz-ash)]" />
+          Have a room code?
+        </label>
+        <div className="flex gap-2">
+          <div className="kz-inset min-w-0 flex-1 sm:w-44">
+            <input
+              id="kz-room-code"
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              placeholder="Room code"
+              aria-label={`${roomCodeLength}-character room code`}
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="characters"
+              maxLength={roomCodeLength}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? "code-error" : undefined}
+              className="kz-mono h-11 w-full rounded-[inherit] bg-transparent px-3 text-center text-base uppercase tracking-widest placeholder:font-sans placeholder:text-sm placeholder:normal-case placeholder:tracking-normal placeholder:text-[var(--kz-smoke)]"
+            />
+          </div>
+          <button type="submit"
+            className="kz-neutral-btn inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!valid}>
+            Join <ArrowRight className="size-4" aria-hidden />
+          </button>
+        </div>
+      </div>
+      {invalid && (
+        <p role="alert" id="code-error" className="mt-2 text-center text-sm text-[var(--kz-coral)] sm:text-right">
+          Check the {roomCodeLength} characters against the sender’s code.
+        </p>
       )}
-    </details>
+    </form>
   );
 }
 
@@ -60,20 +78,25 @@ export function BoxSite() {
       {isSubPage(target) ? (
         <GhostMain page={target} />
       ) : (
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-8">
-        <Headline product={leavingForUrl ? "url" : "box"} />
-
-        <div className="mt-8 w-full max-w-xl">
+        <main className="kz-main">
           {leavingForUrl ? (
-            <ShortenerSkeleton />
+            <>
+              <Headline product="url" />
+              <div className="mt-8 w-full max-w-2xl"><ShortenerSkeleton /></div>
+            </>
           ) : (
-            <ArrivalVeil skeleton={<TransferSkeleton />}>
-              <TransferCard />
-              <RoomCodeForm />
-            </ArrivalVeil>
+            <div className="w-full max-w-2xl">
+              <ArrivalVeil skeleton={
+                <div aria-hidden="true">
+                  <Headline product="box" />
+                  <div className="mt-8"><TransferSkeleton /></div>
+                </div>
+              }>
+                <TransferCard receiveForm={<RoomCodeForm />} />
+              </ArrivalVeil>
+            </div>
           )}
-        </div>
-      </main>
+        </main>
       )}
       <BoxFooter />
     </div>
