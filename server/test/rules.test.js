@@ -38,9 +38,10 @@ test("whole number and subnet bounds do not silently round, truncate or accept e
 });
 
 test("unknown geo data matches neither affirmative nor negative conditions", async (t) => {
-  const disabled = createGeoLookup({ disabled: true, readJson: () => assert.fail("lookup disabled") });
+  let requests = 0;
+  const disabled = createGeoLookup({ disabled: true, readJson: () => { requests++; } });
   t.after(disabled.dispose);
-  const geo = () => disabled.lookupIp("192.0.2.1");
+  const geo = () => disabled.lookupIp("1.1.1.1");
   for (const field of ["country", "vpn", "datacenter"]) {
     for (const op of ["is", "is_not"]) {
       const c = { field, op, value: "DE" };
@@ -49,6 +50,33 @@ test("unknown geo data matches neither affirmative nor negative conditions", asy
       assert.equal(await matches(c, { geo: () => ({ country: "EE", vpn: false, datacenter: false }) }), op === "is_not");
     }
   }
+  assert.equal(requests, 0);
+});
+
+test("non-public addresses stay local and disposing a pending geo lookup suppresses fallback", async (t) => {
+  let requests = 0;
+  const service = createGeoLookup({
+    disabled: false,
+    readJson: (_url, signal) => {
+      requests++;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  t.after(service.dispose);
+  for (const address of [
+    "localhost", "127.0.0.1", "100.64.1.1", "192.0.2.1", "192.168.10.10", "224.1.2.3",
+    "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:0:0:1", "fe80::a%2", "fd00::f", "2001:db8::1",
+  ]) assert.equal((await service.lookupIp(address)).source, "none");
+  assert.equal(requests, 0);
+  const pending = service.lookupIp("2606:4700:4700::1111");
+  assert.equal(requests, 1);
+  service.dispose();
+  assert.equal((await pending).source, "none");
+  assert.equal((await service.lookupIp("1.1.1.1")).source, "none");
+  assert.equal(requests, 1);
+  assert.equal(service.prune(), 0);
 });
 
 test("fallback hosting does not imply VPN; coalesced cache expires without another request", async (t) => {
@@ -64,7 +92,7 @@ test("fallback hosting does not imply VPN; coalesced cache expires without anoth
     },
   });
   t.after(service.dispose);
-  const [a, b] = await Promise.all([service.lookupIp("192.0.2.1"), service.lookupIp("192.0.2.1")]);
+  const [a, b] = await Promise.all([service.lookupIp("1.1.1.1"), service.lookupIp("::ffff:1.1.1.1")]);
   assert.equal(calls, 2);
   assert.deepEqual(a, b);
   assert.deepEqual(a, { source: "ipwho.is", country: "EE", datacenter: true, vpn: null });
