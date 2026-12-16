@@ -20,6 +20,8 @@
    ───────────────────────────────────────────────────────────────────── */
 
 import { getSite } from "@/lib/site";
+import type { TransportEvents, TransportMode } from "./transport-policy";
+export type { TrafficStats, TransportMode } from "./transport-policy";
 import {
   CHUNK_SIZE,
   MAX_IN_FLIGHT,
@@ -96,7 +98,6 @@ const NACK_MAX_SEQS = 256;
 const STALL_TIMEOUT_MS = 30_000; // sender gives up if the receiver is silent this long
 
 
-export type TransportMode = "p2p-udp" | "turbo-wss" | "connecting";
 
 /* Compute a deterministic transfer fingerprint (`XXXX·XXXX·XXXX·XXXX`)
    from room code and staged files so both peers can verify the session */
@@ -235,7 +236,7 @@ async function isDirectUdpConnection(pc: RTCPeerConnection): Promise<boolean> {
 
 /* ── sender ────────────────────────────────────────────────────────── */
 
-export interface SenderEvents {
+export interface SenderEvents extends TransportEvents {
   onJoined(): void;
   onPeerJoined(): void;
   onPeerLeft(): void;
@@ -876,6 +877,7 @@ export class BoxSender {
 
 export interface LobbyEvents {
   onReady(): void;
+  onReconnecting?(): void;
   onReceiverJoined(peer: string): void;
   onReceiverLeft(peer: string): void;
   onError(reason: string): void;
@@ -926,7 +928,7 @@ export class BoxLobby {
 
 /* ── receiver ──────────────────────────────────────────────────────── */
 
-export interface ReceiverEvents {
+export interface ReceiverEvents extends TransportEvents {
   manifest: readonly FileMeta[];
   /** A destination explicitly selected before the connection is opened. */
   sink?: FileSink;
