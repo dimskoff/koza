@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ARRIVAL_HASH } from "@/lib/arrival";
 import { isSubPage, SUBPAGE_PATH, type PageTarget, type ProductMode } from "@/lib/pages";
-import { getSite } from "@/lib/site";
+import { getSite, isBoxHost } from "@/lib/site";
 
 export type { PageTarget, ProductMode } from "@/lib/pages";
 
@@ -15,6 +15,26 @@ export type { PageTarget, ProductMode } from "@/lib/pages";
 
 let switchingTo: PageTarget | null = null;
 const listeners = new Set<() => void>();
+const activeTransfers = new Set<string>();
+let approvedDeparture = false;
+
+/** Guard before the skeleton can unmount and dispose a live transfer. */
+export function useTransferGuard(active: boolean, message: string): void {
+  useEffect(() => {
+    if (!active) return;
+    activeTransfers.add(message);
+    const guard = (event: BeforeUnloadEvent) => {
+      if (approvedDeparture) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => {
+      activeTransfers.delete(message);
+      window.removeEventListener("beforeunload", guard);
+    };
+  }, [active, message]);
+}
 
 function emitChange() {
   for (const listener of listeners) listener();
@@ -37,7 +57,7 @@ function currentPage(): PageTarget | null {
     if (path === p) return page as PageTarget;
   }
   if (path !== "/") return null;
-  return window.location.host.toLowerCase() === getSite().boxHost ? "box" : "url";
+  return isBoxHost(window.location.host) ? "box" : "url";
 }
 
 export function prefetchProduct(target: PageTarget) {
@@ -60,8 +80,17 @@ export function navigateTo(target: PageTarget) {
   const here = currentPage();
   if (here === target) return;
 
+  if (activeTransfers.size) {
+    if (!window.confirm([...activeTransfers].join("\n"))) return;
+    // Keep sessions mounted until the browser actually leaves the page.
+    approvedDeparture = true;
+    window.setTimeout(() => { approvedDeparture = false; }, 1500);
+    window.location.assign(urlOf(target));
+    return;
+  }
+
   /* pages without a skeleton (receiver, link gate…) just go */
-  if (here === null) {
+  if (here === null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     window.location.href = urlOf(target);
     return;
   }
@@ -89,6 +118,15 @@ export function onNavClick(target: PageTarget) {
 }
 
 export function useProductTransition(): PageTarget | null {
+  useEffect(() => {
+    const restore = () => {
+      approvedDeparture = false;
+      switchingTo = null;
+      emitChange();
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
   return useSyncExternalStore(
     (onStoreChange) => {
       listeners.add(onStoreChange);

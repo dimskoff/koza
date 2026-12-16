@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { SpeedMeter } from "../src/components/box/transfer-metrics.ts";
 import {
   CHUNK_SIZE,
   MAX_IN_FLIGHT,
@@ -14,6 +15,20 @@ import {
 
 const checksum = (data) => "sha256-v1:" + createHash("sha256").update(data).digest("hex");
 const noop = () => {};
+
+test("speed uses useful progress, drops to zero after idle and excludes preflight time", () => {
+  const meter = new SpeedMeter();
+  assert.equal(meter.duration, 0);
+  assert.equal(meter.push(0, 0), 0);
+  assert.equal(meter.push(1000, 10_000), 0);
+  assert.equal(meter.duration, 0);
+  assert.equal(meter.push(5000, 11_000), 4000);
+  assert.equal(meter.push(5000, 14_000), 0);
+  assert.equal(meter.rate(22_000), 0);
+  assert.equal(meter.duration, 1000);
+  assert.equal(meter.push(8000, 23_000), 0);
+  assert.equal(meter.push(10000, 24_000), 2000);
+});
 
 function fixture(size, sink) {
   const name = "sample.bin";
