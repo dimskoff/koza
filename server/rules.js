@@ -142,10 +142,9 @@ function validateCondition(c, where) {
   return out;
 }
 
-/* Validates user input. `normalizeUrl` / `destinationError` come from the
- * server so redirect targets follow the same rules as the main link.
- * Returns rules with `password` still in plain text (hashed by the caller). */
-async function validateRules(input, { normalizeUrl, destinationError }) {
+/* Validate shape first. The shortener checks all distinct destinations
+ * together, then replaces each rule password with its salted hash. */
+async function validateRules(input, { normalizeUrl }) {
   if (input === undefined) return [];
   if (!Array.isArray(input)) throw new RuleError("rules must be a list");
   if (input.length > MAX_RULES) throw new RuleError(`at most ${MAX_RULES} rules`);
@@ -172,8 +171,6 @@ async function validateRules(input, { normalizeUrl, destinationError }) {
     if (action === "redirect") {
       const url = normalizeUrl(t.url);
       if (!url) throw new RuleError(`${where}: redirect target is not a valid link`);
-      const bad = await destinationError(url);
-      if (bad) throw new RuleError(`${where}: ${bad}`);
       then.url = url;
     } else if (action === "password") {
       const pw = typeof t.password === "string" ? t.password.trim() : "";
