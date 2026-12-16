@@ -9,7 +9,7 @@
  *   · hybrid p2p      — /signal handles WebRTC signaling AND zero-copy
  *                       binary WebSocket turbo relay (bypasses TURN-TCP
  *                       SCTP throttling on VPNs / CGNAT at full line speed)
- *   · direct stream   — /signal/stream/:code/:idx pairs HTTP upload and
+ *   · direct stream   — /api/v1/box/stream/:code/:idx pairs HTTP upload and
  *                       download streams directly in RAM (zero disk I/O)
  */
 
@@ -23,6 +23,8 @@ const util = require("node:util");
 const { WebSocketServer } = require("ws");
 const { createLimits, createWorkQueue } = require("./limits");
 const { createRooms } = require("./rooms");
+const { createStreamRelay } = require("./streams");
+const { createRelayMetrics } = require("./relay-metrics");
 const linkRules = require("./rules");
 const contract = require("./contract.json");
 const { lookupIp } = require("./geo");
@@ -55,7 +57,6 @@ const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? 
 const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
 const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
 const ROOM_TTL_MS = numEnv("KOZA_ROOM_TTL_MS", 60 * 60 * 1000) || 60 * 60 * 1000;
-const MAX_FILES_PER_ROOM = contract.maxFilesPerRoom;
 const MAX_LANES_PER_ROLE = 8;
 
 /* How many reverse proxies sit in front of this process and append to
@@ -89,6 +90,7 @@ const telemetry = {
   activeStreams: 0,
   lastPersistError: null,
 };
+const relayMetrics = createRelayMetrics(telemetry);
 
 /* ── durable registry and best-effort transfer telemetry ────────────── */
 const DATA_FILE = path.join(DATA_DIR, "koza.sqlite");
@@ -466,7 +468,6 @@ function receiverCount(code) {
 function newPeerId() {
   return crypto.randomBytes(6).toString("hex");
 }
-const streamPipes = new Map(); // `${code}:${idx}` → { senderReq?, receiverRes?, timer }
 
 function sendWs(ws, obj) {
   if (ws && ws.readyState === 1 /* OPEN */) {
@@ -498,6 +499,7 @@ function clearWsPause(ws) {
 /* close a whole room: every receiver sub-line + the sender lobby */
 function closeLine(code, reason = "room-closed") {
   const room = roomOfKey(code);
+  streams.closeRoom(room, reason);
   for (const [key] of subLinesOf(room)) closeSubLine(key, reason);
   const lobby = lobbies.get(room);
   if (lobby) {
@@ -619,7 +621,7 @@ const rooms = createRooms({
     return {
       senderOnline: lobbies.get(code)?.readyState === 1,
       receivers: receiverCount(code),
-      bytesRelayed: subLinesOf(code).reduce((sum, [, line]) => sum + line.bytesRelayed, 0),
+      bytesRelayed: relayMetrics.bytesFor(db.rooms[code]) + subLinesOf(code).reduce((sum, [, line]) => sum + line.bytesRelayed, 0),
     };
   },
   allowRate, config: contract,
@@ -627,206 +629,14 @@ const rooms = createRooms({
   newCode: () => randomFrom(CODE_ALPHABET, 6), HttpError,
 });
 
-/* Direct HTTP stream relay. */
-const STREAM_WAIT_MS = 30_000;
-
-/* Forget one side of a not-yet-bridged pipe; drop the slot once both are gone. */
-function dropSlotSide(key, slot, side) {
-  if (slot.piped) return;
-  if (side === "sender") {
-    if (slot.senderTimer) clearTimeout(slot.senderTimer);
-    slot.senderTimer = null;
-    slot.senderReq = null;
-    slot.senderRes = null;
-  } else {
-    if (slot.receiverTimer) clearTimeout(slot.receiverTimer);
-    slot.receiverTimer = null;
-    slot.receiverReq = null;
-    slot.receiverRes = null;
-  }
-  if (!slot.senderReq && !slot.receiverRes && streamPipes.get(key) === slot) {
-    streamPipes.delete(key);
-  }
-}
-
-async function handleDirectStream(req, res, code, fileIdx) {
-  const room = rooms.getLiveRoom(code);
-  if (!room) {
-    return sendJson(res, req, 404, { error: "no such room" });
-  }
-  const files = Array.isArray(room.files) ? room.files : [];
-  /* without staged metadata any index up to the per-room cap is accepted;
-   * otherwise only real file slots — arbitrary indexes used to grow
-   * streamPipes without bound */
-  const maxIdx = files.length > 0 ? files.length : MAX_FILES_PER_ROOM;
-  if (!Number.isSafeInteger(fileIdx) || fileIdx < 0 || fileIdx >= maxIdx) {
-    return sendJson(res, req, 404, { error: "no such file in this room" });
-  }
-  const fileMeta = files[fileIdx] || { name: `file-${fileIdx}`, size: 0 };
-  const key = `${code}:${fileIdx}`;
-
-  let side;
-  if (req.method === "POST" || req.method === "PUT") {
-    /* secrets travel in headers only — query strings end up in proxy logs */
-    const token = req.headers["x-koza-token"] || "";
-    if (!safeEqual(room.senderToken, String(token))) {
-      return sendJson(res, req, 401, { error: "invalid sender token" });
-    }
-    side = "sender";
-  } else if (req.method === "GET") {
-    if (!allowRate(req, "stream", 60, 60_000)) {
-      return sendJson(res, req, 429, { error: "rate limit exceeded — slow down" });
-    }
-    const pw = req.headers["x-koza-password"] || "";
-    if (room.password && !(await verifyPass(room.password, String(pw)))) {
-      return sendJson(res, req, 403, { error: "wrong password" });
-    }
-    side = "receiver";
-  } else {
-    return sendJson(res, req, 405, { error: "method not allowed" });
-  }
-
-  /* the client may have hung up while the password was being checked */
-  if (res.destroyed || req.socket?.destroyed) return;
-
-  let slot = streamPipes.get(key);
-  if (slot?.piped) {
-    /* previously a second request here was parked forever on a bridged slot */
-    return sendJson(res, req, 409, { error: "this file is already streaming" });
-  }
-  if (!slot) {
-    slot = {};
-    streamPipes.set(key, slot);
-  }
-
-  /* a newer request on the same side replaces a parked one — answer the old
-   * one instead of leaving its connection hanging */
-  const prevReq = side === "sender" ? slot.senderReq : slot.receiverReq;
-  const prevRes = side === "sender" ? slot.senderRes : slot.receiverRes;
-  if (prevRes && prevRes !== res) {
-    dropSlotSide(key, slot, side);
-    sendJson(prevRes, prevReq, 409, { error: "superseded by a newer request" });
-    streamPipes.set(key, slot);
-  }
-
-  if (side === "sender") {
-    slot.senderReq = req;
-    slot.senderRes = res;
-  } else {
-    slot.receiverReq = req;
-    slot.receiverRes = res;
-  }
-  req.socket?.setNoDelay?.(true);
-
-  /* a peer that disconnects before pairing must leave the slot, otherwise the
-   * other side gets bridged into a dead socket and stalls forever */
-  res.on("close", () => {
-    const current = side === "sender" ? slot.senderRes : slot.receiverRes;
-    if (!slot.piped && current === res) dropSlotSide(key, slot, side);
-  });
-
-  if (slot.senderReq && slot.receiverRes) {
-    bridgeHttpStreams(key, slot, fileMeta);
-    return;
-  }
-
-  const timer = setTimeout(() => {
-    const current = side === "sender" ? slot.senderRes : slot.receiverRes;
-    if (slot.piped || current !== res) return;
-    dropSlotSide(key, slot, side);
-    sendJson(res, req, 408, { error: side === "sender" ? "receiver timeout" : "sender timeout" });
-  }, STREAM_WAIT_MS);
-  if (side === "sender") slot.senderTimer = timer;
-  else slot.receiverTimer = timer;
-}
-
-/* RFC 5987 ext-value: encodeURIComponent leaves ' ( ) * unescaped, and a bare
- * apostrophe breaks filename*= parsing in browsers */
-function contentDispositionName(name) {
-  const safe = encodeURIComponent(name || "download.bin").replace(
-    /['()*]/g,
-    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `attachment; filename*=UTF-8''${safe}`;
-}
-
-function bridgeHttpStreams(key, slot, fileMeta) {
-  if (slot.piped) return;
-  const { senderReq, senderRes, receiverReq, receiverRes } = slot;
-  if (!senderReq || !receiverRes) return;
-  slot.piped = true;
-  if (slot.senderTimer) clearTimeout(slot.senderTimer);
-  if (slot.receiverTimer) clearTimeout(slot.receiverTimer);
-  telemetry.activeStreams += 1;
-
-  const headers = {
-    "content-type": "application/octet-stream",
-    "content-disposition": contentDispositionName(fileMeta.name),
-    "cache-control": "no-store",
-    ...SECURITY_HEADERS,
-    ...corsHeaders(receiverReq),
-  };
-  if (fileMeta.size > 0) headers["content-length"] = String(fileMeta.size);
-
-  receiverRes.writeHead(200, headers);
-  let moved = 0;
-  let senderEnded = false;
-
-  const cleanup = () => {
-    if (slot.cleaned) return;
-    slot.cleaned = true;
-    telemetry.activeStreams = Math.max(0, telemetry.activeStreams - 1);
-    if (streamPipes.get(key) === slot) streamPipes.delete(key);
-    if (moved > 0) saveDb();
-  };
-
-  senderReq.on("data", (chunk) => {
-    moved += chunk.length;
-    telemetry.totalBytesRelayed += chunk.length;
-  });
-
-  senderReq.pipe(receiverRes, { end: true });
-
-  senderReq.on("end", () => {
-    senderEnded = true;
-    cleanup();
-    try {
-      if (!senderRes.headersSent && !senderRes.destroyed) {
-        const body = JSON.stringify({ ok: true, bytes: moved });
-        senderRes.writeHead(200, {
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body),
-          ...corsHeaders(senderReq),
-        });
-        senderRes.end(body);
-      }
-    } catch {}
-  });
-
-  /* sender aborted mid-upload: the receiver must see a broken download, not a
-   * silently truncated "complete" file */
-  const senderGone = () => {
-    if (senderEnded) return;
-    cleanup();
-    try {
-      receiverRes.destroy();
-    } catch {}
-  };
-  senderReq.on("error", senderGone);
-  senderReq.on("close", senderGone);
-
-  receiverRes.on("error", () => {});
-  receiverRes.on("close", () => {
-    cleanup();
-    /* only abort an upload that is still running — destroying a finished
-     * request used to kill the socket before the sender's 200 was flushed */
-    if (!senderEnded) {
-      try {
-        senderReq.destroy();
-      } catch {}
-    }
-  });
-}
+const streams = createStreamRelay({
+  getLiveRoom: rooms.getLiveRoom, allowRate, safeEqual, verifyPass, sendJson,
+  securityHeaders: SECURITY_HEADERS, corsHeaders, telemetry,
+  onForward(room, size) {
+    relayMetrics.http(room, size);
+    saveDb();
+  },
+});
 
 /* ── http server + routes ───────────────────────────────────────────── */
 /* new URL() throws on request targets like "//" or "//:1". Outside a try that
@@ -868,7 +678,7 @@ const server = http.createServer(async (req, res) => {
     ) {
       const code = m[1].toUpperCase();
       const idx = Number(m[2]);
-      return await handleDirectStream(req, res, code, idx);
+      return await streams.handle(req, res, code, idx);
     }
 
     /* ── system stats & telemetry dashboard ── */
@@ -909,12 +719,7 @@ const server = http.createServer(async (req, res) => {
         load_avg: os.loadavg().map((n) => Number(n.toFixed(2))),
         turn_enabled: Boolean(TURN_SECRET),
         ws_clients: wss.clients ? wss.clients.size : 0,
-        transfer_stats: {
-          total_rooms_created: telemetry.totalRoomsCreated,
-          total_bytes_relayed: telemetry.totalBytesRelayed,
-          total_frames_relayed: telemetry.totalFramesRelayed,
-          active_streams: telemetry.activeStreams,
-        },
+        transfer_stats: relayMetrics.snapshot(),
         /* Only facts this process can actually observe. If it answers, the
          * HTTP API and the WebSocket server (same process) are up. */
         services: {
@@ -968,8 +773,8 @@ const server = http.createServer(async (req, res) => {
             "DELETE /box/rooms/{code}": "close the line early (x-koza-token or admin key)",
             "GET /turn": "short-lived turn credentials for the webrtc handshake",
             "WS /signal": "WebRTC signaling + WebSocket relay fallback",
-            "POST|GET /signal/stream/{code}/{i}":
-              "HTTP relay stream (x-koza-token / x-koza-password headers)",
+            "POST|GET /box/stream/{code}/{i}":
+              "single receiver HTTP stream; x-koza-token for upload, x-koza-password for download",
           },
         },
       });
