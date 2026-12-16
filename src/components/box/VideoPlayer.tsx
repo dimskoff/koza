@@ -17,7 +17,12 @@ function fmtTime(s: number): string {
 /* Small custom player in the koza style: play/pause, seek bar, time, mute,
    fullscreen. Space / K toggles play, M mutes, F goes fullscreen. */
 export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?: boolean }) {
+  return <Player key={src} src={src} autoPlay={autoPlay} />;
+}
+
+function Player({ src, autoPlay }: { src: string; autoPlay: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const probe = useRef<{ position: number; resume: boolean } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -58,24 +63,8 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
     idleTimer.current = window.setTimeout(() => setIdle(true), 2200);
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (e.key === " " || e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        toggle();
-      } else if (e.key.toLowerCase() === "m") {
-        setMuted((m) => !m);
-      } else if (e.key.toLowerCase() === "f") {
-        fullscreen();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
-    };
+  useEffect(() => () => {
+    if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
   }, []);
 
   useEffect(() => {
@@ -89,7 +78,7 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
     return (
       <div className="flex h-48 w-full max-w-md flex-col items-center justify-center rounded-xl border border-white/10 bg-black/60 px-6 text-center">
         <p className="text-[14px] font-medium text-white/90">This video can&apos;t play in the browser</p>
-        <p className="kz-mono mt-1 text-[11px] text-white/50">download it to watch it in your player</p>
+        <p className="kz-mono mt-1 text-[11px] text-white/75">download it to watch it in your player</p>
       </div>
     );
   }
@@ -97,6 +86,22 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
   return (
     <div
       ref={wrapRef}
+      data-video-player=""
+      role="group"
+      aria-label="Video player"
+      tabIndex={0}
+      onFocus={poke}
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
+          (e.target as HTMLElement).closest("button, input, textarea, [role=slider]")) return;
+        const key = e.key.toLowerCase();
+        if (key === " " || key === "k") toggle();
+        else if (key === "m") setMuted((m) => !m);
+        else if (key === "f") fullscreen();
+        else return;
+        poke();
+        e.preventDefault();
+      }}
       className={`group relative max-h-full max-w-full overflow-hidden rounded-lg bg-black shadow-2xl ${
         hideControls ? "cursor-none" : ""
       }`}
@@ -110,7 +115,7 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
         playsInline
         preload="metadata"
         className="block max-h-[calc(100dvh-140px)] max-w-full"
-        onClick={toggle}
+        onClick={() => { wrapRef.current?.focus(); toggle(); }}
         onPlay={() => {
           setPlaying(true);
           poke();
@@ -126,21 +131,18 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
           }
           /* browser-recorded webm has no duration in its header: seeking far
              past the end makes the browser compute it, then jump back */
-          const wasPaused = v.paused;
-          v.addEventListener(
-            "durationchange",
-            () => {
-              if (!Number.isFinite(v.duration)) return;
-              setDuration(v.duration);
-              v.currentTime = 0;
-              if (!wasPaused || autoPlay) void v.play().catch(() => {});
-            },
-            { once: false },
-          );
+          probe.current = { position: v.currentTime, resume: !v.paused || autoPlay };
           v.currentTime = 1e101;
         }}
         onDurationChange={(e) => {
-          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+          const v = e.currentTarget;
+          if (!Number.isFinite(v.duration)) return;
+          setDuration(v.duration);
+          const pending = probe.current;
+          if (!pending) return;
+          probe.current = null;
+          v.currentTime = Math.min(pending.position, v.duration);
+          if (pending.resume) void v.play().catch(() => { /* explicit play remains available */ });
         }}
         onProgress={(e) => {
           const v = e.currentTarget;
@@ -166,7 +168,7 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
       {/* control bar */}
       <div
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pb-2.5 pt-8 transition-opacity duration-300 ${
-          hideControls ? "pointer-events-none opacity-0" : "opacity-100"
+          hideControls ? "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100" : "opacity-100"
         }`}
       >
         <div
@@ -175,7 +177,8 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
           aria-label="Seek"
           aria-valuemin={0}
           aria-valuemax={Math.round(duration)}
-          aria-valuenow={Math.round(time)}
+          aria-valuenow={Math.min(Math.round(time), Math.round(duration))}
+          aria-valuetext={`${fmtTime(time)} of ${fmtTime(duration)}`}
           className="relative h-4 cursor-pointer"
           onPointerDown={(e) => {
             const bar = e.currentTarget;
@@ -187,9 +190,15 @@ export function VideoPlayer({ src, autoPlay = false }: { src: string; autoPlay?:
           }}
           onKeyDown={(e) => {
             const v = videoRef.current;
-            if (!v) return;
-            if (e.key === "ArrowRight") v.currentTime = Math.min(duration, v.currentTime + 5);
-            if (e.key === "ArrowLeft") v.currentTime = Math.max(0, v.currentTime - 5);
+            if (!v || e.defaultPrevented) return;
+            if (e.key === "ArrowRight" || e.key === "ArrowUp") v.currentTime = Math.min(duration, v.currentTime + 5);
+            else if (e.key === "ArrowLeft" || e.key === "ArrowDown") v.currentTime = Math.max(0, v.currentTime - 5);
+            else if (e.key === "Home") v.currentTime = 0;
+            else if (e.key === "End") v.currentTime = duration;
+            else return;
+            e.preventDefault();
+            e.stopPropagation();
+            poke();
           }}
         >
           <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-white/15">
