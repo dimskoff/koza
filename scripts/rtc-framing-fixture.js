@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const verifyRoute = require("./verify-route");
 
 async function configureFraming(context, role, scenario) {
-  assert.ok(["boundary", "small", "mixed"].includes(scenario));
+  assert.ok(["boundary", "small", "mixed", "direct-stop"].includes(scenario));
   await context.addInitScript(({ role, scenario }) => {
     const cap = scenario === "boundary" ? 65_536 : role === "sender" ? 32_768 : 16_384;
     const proto = globalThis.RTCSctpTransport.prototype;
@@ -36,7 +36,7 @@ async function configureFraming(context, role, scenario) {
         }
         // Interrupt partway through a logical block, after more than one
         // queue's worth of data, so a completed DC prefix must already exist.
-        if (scenario === "mixed" && role === "sender" && trace.fragments === 242 && !trace.dropped) {
+        if (["mixed", "direct-stop"].includes(scenario) && role === "sender" && trace.fragments === 242 && !trace.dropped) {
           trace.dropped++;
           throw new Error("Synthetic channel failure");
         }

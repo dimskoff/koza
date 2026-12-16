@@ -148,30 +148,45 @@ async function main() {
     assert.equal(await receiver.locator("main time").getAttribute("datetime"), result.room.expires_at);
     await receiver.getByTestId("box-unlock").click();
     await receiver.getByText(filename, { exact: true }).first().waitFor();
-    const [download] = await Promise.all([
-      receiver.waitForEvent("download", { timeout: 60_000 }),
-      receiver.getByTestId("box-receive").click(),
-    ]);
-    assert.equal(download.suggestedFilename(), filename);
-    const hash = createHash("sha256");
     let bytes = 0;
-    for await (const chunk of await download.createReadStream()) {
-      hash.update(chunk);
-      bytes += chunk.length;
+    let relayed = 0;
+    let downloads = 0;
+    const directStopped = framing === "direct-stop";
+    if (directStopped) {
+      receiver.on("download", () => downloads++);
+      await receiver.getByTestId("box-receive").click();
+      await receiver.getByRole("heading", { name: "Transfer interrupted." }).waitFor();
+      const reason = receiver.getByRole("alert").filter({ hasText: /direct path is unavailable|disconnected before/ });
+      await reason.waitFor();
+      assert.equal(await receiver.getByTestId("box-verified").count(), 0);
+      assert.equal(await sender.evaluate(() => globalThis.__kozaFraming.dropped), 1, "The active data channel must be interrupted");
+      assert.equal(await sender.evaluate(() => globalThis.__kozaFraming.fragments), 242);
+      assert.equal(sent + received + (await stats()).payload - before.payload, 0, "Direct-only rooms must not relay after a real channel outage");
+    } else {
+      const [download] = await Promise.all([
+        receiver.waitForEvent("download", { timeout: 60_000 }),
+        receiver.getByTestId("box-receive").click(),
+      ]);
+      assert.equal(download.suggestedFilename(), filename);
+      const hash = createHash("sha256");
+      for await (const chunk of await download.createReadStream()) {
+        hash.update(chunk);
+        bytes += chunk.length;
+      }
+      assert.equal(bytes, payload.length);
+      assert.equal(hash.digest("hex"), digest);
+      await receiver.getByTestId("box-verified").first().waitFor();
+      const badge = receiver.getByTestId("transport-badge").first();
+      await badge.waitFor();
+      const traffic = await badge.evaluate(({ dataset: d }) => ({
+        transport: d.transport, direct: Number(d.direct), turn: Number(d.turn),
+        ws: Number(d.ws), unknown: Number(d.unknown),
+      }));
+      relayed = (await stats()).payload - before.payload;
+      const route = { mode, traffic, bytes, sent, received, relayed };
+      if (framingFixture) await framingFixture.verifyFraming(sender, receiver, framing, route);
+      else verifyRoute(route);
     }
-    assert.equal(bytes, payload.length);
-    assert.equal(hash.digest("hex"), digest);
-    await receiver.getByTestId("box-verified").first().waitFor();
-    const badge = receiver.getByTestId("transport-badge").first();
-    await badge.waitFor();
-    const traffic = await badge.evaluate(({ dataset: d }) => ({
-      transport: d.transport, direct: Number(d.direct), turn: Number(d.turn),
-      ws: Number(d.ws), unknown: Number(d.unknown),
-    }));
-    const relayed = (await stats()).payload - before.payload;
-    const route = { mode, traffic, bytes, sent, received, relayed };
-    if (framingFixture) await framingFixture.verifyFraming(sender, receiver, framing, route);
-    else verifyRoute(route);
     const [closed] = await Promise.all([
       sender.waitForResponse((response) =>
         new URL(response.url()).pathname === "/api/v1/box/rooms/" + code && response.request().method() === "DELETE"),
@@ -187,7 +202,9 @@ async function main() {
     assert.equal((await stats()).sockets, before.sockets);
     assert.deepEqual(errors, []);
     assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
-    console.log("Browser PASS:", engine, mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
+    assert.equal(downloads, 0);
+    if (directStopped) console.log("Browser PASS:", engine, "direct channel interrupted after 242 fragments, no download and zero relay bytes");
+    else console.log("Browser PASS:", engine, mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
   } finally {
     await browser.close();
     if (token && code) {

@@ -178,7 +178,9 @@ async function main() {
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "relay" });
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "direct" });
       if (framing) {
-        for (const [scenario, mode] of [["boundary", "direct"], ["small", "direct"], ["mixed", "relay"]]) {
+        for (const [scenario, mode] of [
+          ["boundary", "direct"], ["small", "direct"], ["mixed", "relay"], ["direct-stop", "direct"],
+        ]) {
           await run("scripts/e2e-transfer.js", {
             ...browserEnv, KOZA_TEST_BROWSER: "chromium", E2E_MODE: mode, E2E_FRAMING: scenario,
           });
