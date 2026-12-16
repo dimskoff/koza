@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Check, LogOut, TriangleAlert } from "lucide-react";
 import { PeerAvatar, PeerSpin } from "./visuals";
 import { TransportBadge } from "./TransportBadge";
-import type { TransportMode } from "./webrtc";
+import type { TrafficStats, TransportMode } from "./transport-policy";
 import { fmtSpeed, peerLabel, prettySize } from "./lib";
 
 export type ReceiverStatus = "connecting" | "sending" | "done" | "failed" | "left";
@@ -20,13 +20,15 @@ export interface ReceiverRow {
   moved: number;
   bps: number;
   transport: TransportMode | null;
+  traffic?: TrafficStats;
+  confirming?: boolean;
   error?: string;
 }
 
 const STATUS_TEXT: Record<ReceiverStatus, string> = {
   connecting: "connecting",
   sending: "downloading",
-  done: "delivered",
+  done: "received & verified",
   failed: "failed",
   left: "left",
 };
@@ -39,6 +41,8 @@ export function ReceiversList({ rows, total }: { rows: ReceiverRow[]; total: num
         {rows.map((r) => {
           const pct = total > 0 ? Math.min(100, (r.moved / total) * 100) : r.status === "done" ? 100 : 0;
           const shown = r.status === "done" ? 100 : pct;
+          const confirming = r.status === "sending" && r.confirming;
+          const status = confirming ? "Confirming receipt…" : STATUS_TEXT[r.status];
           return (
             <motion.li
               key={r.peer}
@@ -52,20 +56,21 @@ export function ReceiversList({ rows, total }: { rows: ReceiverRow[]; total: num
               <div className="flex items-center gap-3">
                 <PeerAvatar name={r.name} size={32} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <p className="text-[13.5px] font-medium text-[var(--kz-mist)]">{peerLabel(r.name)}</p>
                     {(r.status === "sending" || r.status === "done") && (
-                      <TransportBadge mode={r.transport} />
+                      <TransportBadge mode={r.transport} traffic={r.traffic} />
                     )}
                   </div>
-                  <p className="kz-mono mt-0.5 truncate text-[11px] text-[var(--kz-smoke)]">
-                    {r.status === "sending"
+                  <span className="sr-only" role="status">{peerLabel(r.name)}: {status}</span>
+                  <p className="kz-mono mt-0.5 break-words text-[11px] text-[var(--kz-smoke)]">
+                    {r.status === "sending" && !confirming
                       ? `${prettySize(r.moved)} / ${prettySize(total)} · ${fmtSpeed(r.bps)}`
                       : r.status === "failed"
                         ? r.error || "the transfer failed"
                         : r.status === "left" && r.moved < total
                           ? `left at ${Math.round(pct)}%`
-                          : STATUS_TEXT[r.status]}
+                          : status}
                   </p>
                 </div>
                 <span className="kz-mono flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--kz-ash)]">
@@ -76,7 +81,15 @@ export function ReceiversList({ rows, total }: { rows: ReceiverRow[]; total: num
                   {(r.status === "sending" || r.status === "done") && `${Math.round(shown)}%`}
                 </span>
               </div>
-              <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[0.06]">
+              <div
+                role="progressbar"
+                aria-label={`Sending to ${peerLabel(r.name)}, receiver ${r.n}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={r.status === "connecting" ? undefined : Math.floor(shown)}
+                aria-valuetext={r.status === "connecting" || confirming ? status : undefined}
+                className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[0.06]"
+              >
                 <div
                   className={`h-full rounded-full transition-[width] duration-300 ease-out ${
                     r.status === "done"

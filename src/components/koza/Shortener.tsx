@@ -23,10 +23,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Kbd } from "@/components/ui/kbd";
-import { KozaQr } from "./QrCode";
+import { QrDialog } from "./QrCode";
+import { copyText } from "@/lib/clipboard";
+import contract from "../../../server/contract.json";
 import {
   type KozaLink,
-  isSlugTaken,
   normalizeUrl,
   saveLink,
   shortUrlOf,
@@ -52,20 +53,21 @@ export function Shortener() {
   const inputRef = useRef<HTMLInputElement>(null);
   const copiedTimer = useRef<number | null>(null);
 
+  const submitting = useRef(false);
+  const attempt = useRef<string | null>(null);
+  const [conflict, setConflict] = useState("");
+  const [passwordError, setPasswordError] = useState("");
   const slugTrimmed = slug.trim().toLowerCase();
   const baseError = slugError(slugTrimmed);
-  const taken = slugTrimmed.length > 0 && !baseError && isSlugTaken(slugTrimmed);
-  const slugStatus = baseError
-    ? { kind: "error" as const, text: baseError }
-    : taken
-      ? { kind: "error" as const, text: "Already in your links" }
-      : slugTrimmed.length > 0
-        ? { kind: "ok" as const, text: `${getSite().host} name available` }
-        : null;
+  const slugStatus = baseError || (slugTrimmed && slugTrimmed === conflict ? "This name is in use" : "");
+  const hasRulePassword = rules.some((rule) => rule.action === "password");
 
-  /* mint the link on the koza backend — persistent, redirects for everyone */
+  // A retry after an interrupted request refers to the same creation, never a new slug.
+  // Discard the key on edits without caching a second copy of the password.
+  useEffect(() => { attempt.current = null; }, [destination, slug, password, passwordOn, rules]);
+
   const shorten = useCallback(async () => {
-    if (phase !== "idle") return;
+    if (phase !== "idle" || submitting.current || document.querySelector("dialog[open]")) return;
     const normalized = normalizeUrl(destination);
     if (!normalized) {
       toast.error("That doesn't look like a URL", {
@@ -73,18 +75,21 @@ export function Shortener() {
       });
       return;
     }
-    if (slugTrimmed && (baseError || taken)) {
+    if (slugTrimmed && baseError) {
+      setAdvancedOpen(true);
       toast.error("Pick another name for the link");
       return;
     }
     const pw = passwordOn ? password.trim() : "";
-    if (pw && pw.length < 4) {
-      toast.error("Password is too short", {
-        description: "Use at least 4 characters",
-      });
+    if (passwordOn && (pw.length < contract.minPasswordLength || hasRulePassword)) {
+      setPasswordError(hasRulePassword
+        ? "Choose either a link password or a password rule, not both."
+        : `Enter at least ${contract.minPasswordLength} characters or remove password protection.`);
+      setAdvancedOpen(true);
       return;
     }
 
+    submitting.current = true;
     setPhase("working");
     let data: {
       link?: {
@@ -97,22 +102,38 @@ export function Shortener() {
       error?: string;
     } | null = null;
     try {
+      attempt.current ??= crypto.randomUUID();
       const r = await fetch("/api/v1/shorten", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           url: normalized,
           ...(slugTrimmed ? { slug: slugTrimmed } : {}),
-          ...(pw ? { password: pw } : {}),
+          idempotencyKey: attempt.current,
+          requirePassword: passwordOn,
+          ...(passwordOn ? { password: pw } : {}),
           ...(rules.length ? { rules: toApiRules(rules) } : {}),
         }),
         signal: AbortSignal.timeout(10_000),
       });
       data = await r.json().catch(() => null);
-      if (!r.ok || !data?.link) {
+      if (r.status === 409 && slugTrimmed) {
+        setConflict(slugTrimmed);
+        setAdvancedOpen(true);
+        setPhase("idle");
+        toast.error("That name is in use. Choose a different slug.");
+        return;
+      }
+      if (!r.ok || !data?.link || !data.link.slug || slugError(data.link.slug)) {
         toast.error("Could not shorten that link", {
           description: data?.error ?? "the koza api didn't answer — try again in a moment",
         });
+        setPhase("idle");
+        return;
+      }
+      if (passwordOn && data.link.password !== true) {
+        setAdvancedOpen(true);
+        setPasswordError("The server did not confirm protection. This link may be public. It was not copied or saved.");
         setPhase("idle");
         return;
       }
@@ -122,17 +143,25 @@ export function Shortener() {
       });
       setPhase("idle");
       return;
+    } finally {
+      submitting.current = false;
     }
 
+    attempt.current = null;
     const link: KozaLink = {
       id: data.link.slug,
       slug: data.link.slug,
       url: data.link.url || normalized,
-      locked: Boolean(pw || data.link.password),
+      locked: data.link.password === true,
       clicks: data.link.clicks ?? 0,
       createdAt: Date.parse(data.link.created_at ?? "") || Date.now(),
     };
     saveLink(link);
+    setPassword("");
+    setPasswordOn(false);
+    setPasswordError("");
+    setShowPassword(false);
+    setRules([]);
     setResult(link);
     setAdvancedOpen(false);
     setPhase("done");
@@ -150,10 +179,15 @@ export function Shortener() {
         description: shortUrlOf(link.slug),
       });
     }
-  }, [phase, destination, slugTrimmed, baseError, taken, passwordOn, password, rules]);
+  }, [phase, destination, slugTrimmed, baseError, hasRulePassword, passwordOn, password, rules]);
 
   const reset = () => {
     setResult(null);
+    setShowPassword(false);
+    setPasswordError("");
+    setConflict("");
+    setQrOpen(false);
+    attempt.current = null;
     setDestination("");
     setSlug("");
     setPassword("");
@@ -167,6 +201,7 @@ export function Shortener() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       const typing =
         target &&
@@ -216,26 +251,12 @@ export function Shortener() {
     window.open(shortUrlOf(result.slug), "_blank", "noopener,noreferrer");
   };
 
-  const copy = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success(`${label} copied`);
-    } catch {
-      toast.error("Clipboard unavailable");
-    }
-  };
-
   const copyLink = async () => {
-    if (!result) return;
-    try {
-      await navigator.clipboard.writeText(shortUrlOf(result.slug));
-      setCopied(true);
-      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-      copiedTimer.current = window.setTimeout(() => setCopied(false), 1800);
-      toast.success("Link copied");
-    } catch {
-      toast.error("Clipboard unavailable");
-    }
+    if (!result || !(await copyText(shortUrlOf(result.slug)))) return;
+    setCopied(true);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopied(false), 1800);
+    toast.success("Link copied");
   };
 
   const working = phase === "working";
@@ -243,7 +264,7 @@ export function Shortener() {
 
   return (
     <div className="relative mx-auto w-full max-w-2xl">
-      <div className="kz-edge relative overflow-hidden pb-2.5 transition-shadow duration-300">
+      <fieldset disabled={working} aria-busy={working} className="kz-edge relative min-w-0 overflow-hidden pb-2.5 transition-shadow duration-300">
         {isDone && (
           <motion.div
             initial={{ opacity: 0 }}
@@ -272,7 +293,7 @@ export function Shortener() {
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void shorten();
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) void shorten();
                   }}
                   type="text"
                   inputMode="url"
@@ -284,10 +305,7 @@ export function Shortener() {
                 />
                 {destination && (
                   <button
-                    onClick={() => {
-                      setDestination("");
-                      setSlug("");
-                    }}
+                    onClick={reset}
                     className="kz-ghost-btn shrink-0 rounded-lg p-1.5"
                     aria-label="Clear input"
                   >
@@ -336,7 +354,7 @@ export function Shortener() {
                 animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
                 exit={{ opacity: 0, y: 10, filter: "blur(4px)" }}
                 transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-                className="flex w-full items-center justify-between gap-2"
+                className="flex w-full min-w-0 flex-col items-stretch justify-between gap-2 sm:flex-row sm:items-center"
               >
                 {/* Clickable short link inside the input bar */}
                 <button
@@ -347,9 +365,9 @@ export function Shortener() {
                   {result.locked && (
                     <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--kz-coral)]" />
                   )}
-                  <span className="kz-mono truncate text-[16px] font-medium tracking-tight">
-                    <span className="text-[var(--kz-ash)]">{getSite().host}/</span>
-                    <span className="text-[var(--kz-coral)]">
+                  <span className="kz-mono flex min-w-0 flex-1 flex-wrap items-baseline text-[14px] font-medium tracking-tight sm:text-[16px]">
+                    <span className="max-w-full truncate text-[var(--kz-ash)]">{getSite().host}/</span>
+                    <span className="min-w-0 select-all break-all text-[var(--kz-coral)]">
                       {result.slug.split("").map((ch, i) => (
                         <motion.span
                           key={`${result.id}-${i}`}
@@ -371,7 +389,7 @@ export function Shortener() {
                 </button>
 
                 {/* Calm, clean inline actions */}
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center justify-end gap-1">
                   <button
                     onClick={() => setQrOpen(true)}
                     className="kz-ghost-btn flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--kz-ash)] hover:bg-white/[0.06] hover:text-[var(--kz-mist)]"
@@ -413,7 +431,7 @@ export function Shortener() {
         <div className="flex items-center justify-between px-4 pb-0.5 pt-2.5">
           {!isDone ? (
             <>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   onClick={() => setAdvancedOpen((v) => !v)}
                   aria-expanded={advancedOpen}
@@ -421,6 +439,7 @@ export function Shortener() {
                 >
                   <AtSign className="h-3.5 w-3.5" />
                   Advanced options
+                  {passwordOn && <Lock className="h-3 w-3 text-[var(--kz-coral)]" aria-label="Password protection selected" />}
                   <span
                     className={`text-[10px] transition-transform duration-200 ${advancedOpen ? "rotate-180" : ""}`}
                     aria-hidden="true"
@@ -481,7 +500,7 @@ export function Shortener() {
               transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
               className="overflow-hidden"
             >
-              <div className="grid gap-3 px-4 pb-3 pt-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 px-4 pb-3 pt-2.5 sm:grid-cols-2">
                 {/* Custom slug */}
                 <div>
                   <label
@@ -492,7 +511,7 @@ export function Shortener() {
                   </label>
                   <div className="kz-inset flex items-center gap-1 px-3 py-2.5">
                     <span
-                      className="kz-mono shrink-0 text-[13px] text-[var(--kz-smoke)]"
+                      className="kz-mono max-w-[50%] shrink-0 truncate text-[13px] text-[var(--kz-smoke)]"
                       aria-hidden="true"
                     >
                       {getSite().host}/
@@ -500,22 +519,26 @@ export function Shortener() {
                     <input
                       id="kz-slug"
                       value={slug}
-                      onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                      onChange={(e) => {
+                        setSlug(e.target.value.toLowerCase());
+                        setConflict("");
+                      }}
                       placeholder="my-link"
                       maxLength={32}
                       spellCheck={false}
                       autoComplete="off"
                       className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]"
-                      aria-describedby="kz-slug-status"
+                      aria-invalid={Boolean(slugStatus)}
+                      aria-describedby={slugTrimmed ? "kz-slug-status" : undefined}
                     />
                   </div>
-                  {slugStatus && (
+                  {slugTrimmed && (
                     <p
                       id="kz-slug-status"
                       role="status"
-                      className={`kz-mono mt-1.5 text-[11px] ${slugStatus.kind === "ok" ? "text-emerald-400/80" : "text-[var(--kz-coral)]"}`}
+                      className={`kz-mono mt-1.5 text-[11px] ${slugStatus ? "text-[var(--kz-coral)]" : "text-[var(--kz-ash)]"}`}
                     >
-                      {slugStatus.text}
+                      {slugStatus || "Format accepted. Availability checked on creation."}
                     </p>
                   )}
                 </div>
@@ -528,9 +551,16 @@ export function Shortener() {
                     <div className="kz-inset flex items-center gap-2 px-3 py-2.5">
                       <input
                         value={password}
-                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                        autoComplete="new-password"
+                        aria-invalid={Boolean(passwordError)}
+                        aria-describedby={passwordError ? "kz-password-error" : undefined}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setPasswordError("");
+                        }}
                         type={showPassword ? "text" : "password"}
-                        placeholder="min 4 characters"
+                        placeholder={`min ${contract.minPasswordLength} characters`}
                         aria-label="Link password"
                         className="kz-mono w-full min-w-0 bg-transparent text-[13px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]"
                       />
@@ -543,6 +573,8 @@ export function Shortener() {
                       </button>
                       <button
                         onClick={() => {
+                          setShowPassword(false);
+                          setPasswordError("");
                           setPasswordOn(false);
                           setPassword("");
                         }}
@@ -554,72 +586,28 @@ export function Shortener() {
                     </div>
                   ) : (
                     <button
-                      onClick={() => setPasswordOn(true)}
+                      onClick={() => {
+                        setShowPassword(false);
+                        setPasswordError(hasRulePassword ? "Remove the password rule before protecting the whole link." : "");
+                        setPasswordOn(true);
+                      }}
                       className="kz-inset flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-[13px] text-[var(--kz-smoke)] transition-colors hover:text-[var(--kz-ash)]"
                     >
                       <KeyRound className="h-3.5 w-3.5 text-[var(--kz-coral)]" />
                       Protect with a password
                     </button>
                   )}
+                  {passwordError && <p role="alert" id="kz-password-error" className="mt-1.5 text-xs text-[var(--kz-coral)]">{passwordError}</p>}
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
-      </div>
+      </fieldset>
 
       <RulesModal open={rulesOpen} onClose={closeRules} rules={rules} onChange={setRules} />
 
-      {/* ── QR modal ───────────────────────────────────────────── */}
-      <AnimatePresence>
-        {qrOpen && result && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-            onClick={() => setQrOpen(false)}
-            role="dialog"
-            aria-modal="true"
-            aria-label="QR code for the short link"
-          >
-            <motion.div
-              initial={{ scale: 0.94, y: 8 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
-              className="kz-key w-full max-w-xs p-6"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <p className="kz-mono text-[11px] uppercase tracking-wider text-[var(--kz-smoke)]">
-                  Scan to open
-                </p>
-                <button
-                  onClick={() => setQrOpen(false)}
-                  className="kz-ghost-btn rounded-lg p-1.5"
-                  aria-label="Close QR"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="mt-5 flex justify-center rounded-xl bg-[#0e0f11] p-5 ring-1 ring-white/10">
-                <KozaQr value={shortUrlOf(result.slug)} size={196} />
-              </div>
-              <p className="kz-mono mt-4 truncate text-center text-xs text-[var(--kz-ash)]">
-                {getSite().host}/<span className="text-[var(--kz-coral)]">{result.slug}</span>
-              </p>
-              <button
-                onClick={() => copy(shortUrlOf(result.slug), "Link")}
-                className="kz-neutral-btn mt-4 flex h-10 w-full cursor-pointer items-center justify-center gap-2 text-[13px]"
-              >
-                <Copy className="h-4 w-4" /> Copy link
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {qrOpen && result && <QrDialog value={shortUrlOf(result.slug)} onClose={() => setQrOpen(false)} />}
     </div>
   );
 }
