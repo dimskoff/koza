@@ -205,6 +205,7 @@ export function Receiver({ code }: { code: string }) {
       }, 250);
 
       const engine = new BoxReceiver({
+        manifest: offer.files,
         onJoined: () => {},
         onPeerLeft: () => {
           if (stageRef.current === "receiving") {
