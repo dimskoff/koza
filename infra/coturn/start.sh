@@ -3,8 +3,8 @@
 set -eu
 : "${KOZA_TURN_SECRET:?set KOZA_TURN_SECRET before starting the TURN profile}"
 : "${KOZA_TURN_REALM:?set KOZA_TURN_REALM}"
-if [ "${#KOZA_TURN_SECRET}" -lt 24 ]; then
-  echo "Use a fresh random TURN secret (at least 24 characters)" >&2
+if [ "${#KOZA_TURN_SECRET}" -lt 24 ] || [ "${#KOZA_TURN_SECRET}" -gt 256 ]; then
+  echo "Use a fresh random TURN secret (24–256 characters)" >&2
   exit 1
 fi
 case "$KOZA_TURN_SECRET" in *[!A-Za-z0-9._+/=-]*) echo "Use a hex or base64 TURN secret" >&2; exit 1;; esac

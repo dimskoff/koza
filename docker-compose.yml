@@ -44,12 +44,13 @@ services:
       KOZA_DRAIN_MS: ${KOZA_DRAIN_MS:-5000}
       KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
       KOZA_TURN_URLS: ${KOZA_TURN_URLS:-}
+      KOZA_TURN_TTL_S: ${KOZA_TURN_TTL_S:-3600}
     volumes:
       - koza-data:/data
 
   # TURN relay for peers behind symmetric NAT (optional)
   coturn:
-    image: coturn/coturn:alpine
+    image: coturn/coturn:4.19.2-r0-alpine@sha256:974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01
     profiles: ["turn"]
     restart: unless-stopped
     network_mode: host
@@ -61,7 +62,7 @@ services:
     environment:
       KOZA_TURN_EXTERNAL_IP: ${KOZA_TURN_EXTERNAL_IP:-}
       KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
-      KOZA_TURN_REALM: ${KOZA_HOST:-localhost}
+      KOZA_TURN_REALM: ${KOZA_TURN_REALM:-${KOZA_HOST:-localhost}}
 
   # automatic HTTPS (optional)
   caddy:

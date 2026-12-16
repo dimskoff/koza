@@ -4,6 +4,16 @@
 const path = require("node:path");
 const { publicOrigins } = require("./public-origins");
 
+function validTurnUrl(value) {
+  const uri = /^(turns?):(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?(?:\?transport=(udp|tcp))?$/i.exec(value);
+  if (!uri || (uri[3] && (Number(uri[3]) < 1 || Number(uri[3]) > 65_535))) return false;
+  try {
+    return !!new URL("http://" + uri[2]).hostname;
+  } catch {
+    return false;
+  }
+}
+
 // Parse a snapshot per instance. Importing the module must not read secrets
 // or start timers; callers can supply a private environment for each server.
 function readConfig(environment, now = Date.now) {
@@ -52,12 +62,21 @@ function readConfig(environment, now = Date.now) {
   const BLOCKLIST_FILE = env("KOZA_BLOCKLIST_FILE", path.join(DATA_DIR, "blocklist.txt"));
   const SAFE_BROWSING_KEY = env("KOZA_SAFE_BROWSING_KEY");
 
-  const TURN_SECRET = env("KOZA_TURN_SECRET");
+  const TURN_SECRET = String(environment.KOZA_TURN_SECRET ?? "");
+  if (TURN_SECRET && !/^[A-Za-z0-9._+/=-]{24,256}$/.test(TURN_SECRET)) {
+    throw new Error("KOZA_TURN_SECRET must use 24–256 hex/base64-compatible characters");
+  }
   const TURN_HOST = base.hostname;
   const TURN_URLS = list(
     env("KOZA_TURN_URLS", `turn:${TURN_HOST}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp`),
   );
-  const TURN_TTL_S = numEnv("KOZA_TURN_TTL_S", 3600) || 3600;
+  if (TURN_SECRET && (!TURN_URLS.length || TURN_URLS.some((value) => !validTurnUrl(value)))) {
+    throw new Error("KOZA_TURN_URLS must contain only TURN or TURNS URLs with valid hosts and ports");
+  }
+  const TURN_TTL_S = Number(env("KOZA_TURN_TTL_S", "3600"));
+  if (TURN_SECRET && (!Number.isSafeInteger(TURN_TTL_S) || TURN_TTL_S < 60 || TURN_TTL_S > 86400)) {
+    throw new Error("KOZA_TURN_TTL_S must be an integer from 60 to 86400 seconds");
+  }
 
   return {
     PORT, BIND_HOST: env("KOZA_BIND_HOST") || undefined, DATA_DIR, ADMIN_KEY,
