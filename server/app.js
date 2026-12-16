@@ -33,7 +33,7 @@ function createApp({
   const config = readConfig(env, now);
   const {
     PORT, BIND_HOST, DATA_DIR, ADMIN_KEY, HOST, BOX_HOST, FIXED_BASE, BOX_BASE,
-    ROOM_TTL_MS, TRUST_PROXY, BLOCKED_DOMAINS_ENV, BLOCKLIST_FILE, SAFE_BROWSING_KEY,
+    ROOM_TTL_MS, DRAIN_MS, TRUST_PROXY, BLOCKED_DOMAINS_ENV, BLOCKLIST_FILE, SAFE_BROWSING_KEY,
     TURN_SECRET, TURN_URLS, TURN_TTL_S,
   } = config;
   const { clientIp, corsHeaders, sendJson } = createHttpHelpers(config);
@@ -54,7 +54,8 @@ function createApp({
   let store;
   let shuttingDown = false;
   const db = { rooms: Object.create(null) };
-  const storageReady = () => !shuttingDown && !!store?.ready;
+  const storageAvailable = () => !!store?.ready;
+  const storageReady = () => !shuttingDown && storageAvailable();
 
   function storageFailure(error) {
     telemetry.lastPersistError = error.cause?.message || error.message;
@@ -216,11 +217,17 @@ function createApp({
 
     if (pathname === "/livez" || pathname === "/healthz" || pathname === "/readyz") {
       const ok = pathname === "/livez" || storageReady();
+      if (shuttingDown) res.setHeader("connection", "close");
+      if (!ok && shuttingDown) res.setHeader("retry-after", "1");
       res.writeHead(ok ? 200 : 503, { "content-type": "text/plain", "cache-control": "no-store" });
-      return res.end(ok ? "ok" : "not ready");
+      return res.end(ok ? "ok" : shuttingDown ? "draining" : "not ready");
     }
     if (!storageReady() && pathname !== "/api/v1/stats") {
-      return sendJson(res, req, 503, { error: "storage unavailable" });
+      if (shuttingDown) {
+        res.setHeader("connection", "close");
+        res.setHeader("retry-after", "1");
+      }
+      return sendJson(res, req, 503, { error: shuttingDown ? "service draining" : "storage unavailable" });
     }
 
     try {
@@ -236,7 +243,7 @@ function createApp({
       if (pathname === "/api/v1/stats" && req.method === "GET") {
         return sendJson(res, req, 200, serviceStats({
           storageReady, store, rooms, signaling, relayMetrics, policy, telemetry, now,
-          turnConfigured: Boolean(TURN_SECRET),
+          turnConfigured: Boolean(TURN_SECRET), draining: shuttingDown,
         }));
       }
 
@@ -398,7 +405,8 @@ function createApp({
   });
 
   const signaling = createSignaling({
-    rooms, allowRate, safeEqual, verifyPass, relayMetrics, saveDb, storageReady, parseRequestUrl, now,
+    rooms, allowRate, safeEqual, verifyPass, relayMetrics, saveDb,
+    storageReady, storageAvailable, parseRequestUrl, now,
   });
   server.on("upgrade", signaling.upgrade);
 
@@ -443,8 +451,21 @@ function createApp({
   async function shutdown() {
     shuttingDown = true;
     clearInterval(limitTimer);
+    // Drop readiness and new admissions before waiting. Only pairs already
+    // connected can finish; the store is still exclusively held by this owner.
+    const active = Promise.all([streams.beginDrain(), signaling.beginDrain()]);
+    if (DRAIN_MS > 0) {
+      let deadline;
+      try {
+        await Promise.race([active, new Promise((resolve) => {
+          deadline = setTimeout(resolve, DRAIN_MS).unref();
+        })]);
+      } finally {
+        clearTimeout(deadline);
+      }
+    }
     rooms.stop();
-    signaling.stop();
+    const closeSignaling = signaling.stop();
     policy.dispose();
     geo.dispose();
     resolver.dispose();
@@ -454,13 +475,14 @@ function createApp({
     // listening socket behind. Wait for that bind, not for start() itself.
     if (binding) await binding.catch(() => undefined);
     if (server.listening) {
-      const force = setTimeout(() => server.closeAllConnections(), 5000).unref();
+      const force = setTimeout(() => server.closeAllConnections(), 2000).unref();
       try {
         await new Promise((resolve) => server.close(resolve));
       } finally {
         clearTimeout(force);
       }
     }
+    await closeSignaling;
     try {
       store?.close();
     } catch (error) {

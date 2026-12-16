@@ -6,6 +6,7 @@ const http = require("node:http");
 const { test } = require("node:test");
 const { on, once } = require("node:events");
 const { randomUUID, createHash } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const { WebSocket } = require("ws");
 const { apiFixture } = require("./api-helper.cjs");
 const { startBox } = require("./box-fixture");
@@ -191,6 +192,101 @@ test("relay totals survive restart, while live lines and per-boot metrics reset"
   assert.equal(transfer_stats.total_frames_relayed, 1);
   assert.equal(transfer_stats.since_start.ws_payload_bytes, 0);
   assert.equal((await view(restarted)).bytes_relayed, 0);
+});
+
+async function paired(t, api, size) {
+  const file = { name: "pending.txt", size };
+  const {
+    room: { code }, sender_token: token,
+  } = (await api.post("/box/rooms", { files: [file, { name: "stream.txt", size: 2 }] })).body;
+  const url = api.url.replace(/^http:/, "ws:") + "/signal";
+  const receiver = await open(t, url, { type: "join", role: "receiver", code });
+  const { peer } = await receiver.next("joined");
+  const sender = await open(t, url, { type: "join", role: "sender", code, peer, token });
+  await sender.next("joined");
+  await sender.next("peer-ready");
+  await receiver.next("peer-joined");
+  sender.send({ type: "ctrl", frame: { kind: "start", i: 0, ...file } });
+  await receiver.next("ctrl");
+  return { code, receiver, sender, token, url };
+}
+
+test("shutdown drains both relays without making a second owner ready or admitting new transfers", async (t) => {
+  const fixture = apiFixture(t);
+  const api = await fixture.start({ KOZA_DRAIN_MS: "5000" });
+  const { code, receiver, sender, token, url } = await paired(t, api, 2);
+  sender.send(Buffer.from("a"));
+  assert.equal((await receiver.next("binary")).toString(), "a");
+
+  const path = "/api/v1/box/stream/" + code + "/1";
+  const incoming = fetch(api.url + path, { signal: AbortSignal.timeout(6000) });
+  let input;
+  const body = new ReadableStream({
+    start(controller) { input = controller; input.enqueue(Buffer.from("a")); },
+  });
+  const outgoing = fetch(api.url + path, {
+    method: "POST", headers: { "x-koza-token": token }, body, duplex: "half",
+    signal: AbortSignal.timeout(6000),
+  });
+  const download = (await incoming).body.getReader();
+  assert.equal(Buffer.from((await download.read()).value).toString(), "a");
+
+  const closing = api.stop();
+  let ready;
+  for (let tries = 0; tries < 60; tries++) {
+    ready = await api.request("/readyz");
+    if (ready.status === 503) break;
+    await delay(20);
+  }
+  assert.equal(ready.status, 503);
+  assert.equal(ready.body, "draining");
+  assert.equal(ready.headers.get("retry-after"), "1");
+  const { body: stats } = await api.request("/api/v1/stats");
+  assert.equal(stats.status, "draining");
+  assert.equal(stats.services.storage.ok, true);
+  assert.equal(stats.active_lines, 1);
+  assert.equal(stats.transfer_stats.active_streams, 1);
+  assert.equal((await api.post("/box/rooms", { reserve: true })).status, 503);
+
+  const denied = new WebSocket(url);
+  const [, upgrade] = await once(denied, "unexpected-response", { signal: AbortSignal.timeout(2000) });
+  denied.on("error", () => {});
+  denied.terminate();
+  assert.equal(upgrade.statusCode, 503);
+  assert.equal(upgrade.headers["retry-after"], "1");
+  const contender = await fixture.start();
+  assert.equal((await contender.request("/readyz")).status, 503);
+
+  sender.send(Buffer.from("b"));
+  assert.equal((await receiver.next("binary")).toString(), "b");
+  receiver.send({ type: "ctrl", frame: { kind: "done", i: 0, bytes: 2 } });
+  assert.equal((await sender.next("ctrl")).frame.kind, "done");
+  receiver.close();
+  await sender.next("peer-left");
+  input.enqueue(Buffer.from("b"));
+  input.close();
+  assert.equal(Buffer.from((await download.read()).value).toString(), "b");
+  assert.equal((await download.read()).done, true);
+  assert.deepEqual(await (await outgoing).json(), { ok: true, bytes: 2, result: "forwarded" });
+  assert.equal(await closing, 0);
+
+  const recovered = await fixture.start();
+  assert.equal((await recovered.request("/readyz")).status, 200);
+  assert.equal((await recovered.request("/api/v1/box/rooms/" + code)).body.room.code, code);
+  const service = (await recovered.request("/api/v1/stats")).body;
+  assert.equal(service.active_lines, 0);
+  assert.equal(service.transfer_stats.active_streams, 0);
+  assert.equal(service.transfer_stats.total_bytes_relayed, 4);
+});
+
+test("the bounded drain tells unfinished peers to reconnect at shutdown", async (t) => {
+  const fixture = apiFixture(t);
+  const api = await fixture.start({ KOZA_DRAIN_MS: "150" });
+  const { receiver, sender } = await paired(t, api, 1024);
+  const closing = api.stop();
+  assert.equal((await receiver.next("bye")).reason, "shutdown");
+  assert.equal((await sender.next("bye")).reason, "shutdown");
+  assert.equal(await closing, 0);
 });
 
 test("lane selection rotates equal queues and avoids a slower lane", () => {

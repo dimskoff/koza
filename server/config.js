@@ -34,6 +34,8 @@ function readConfig(environment, now = Date.now) {
   const configuredTTL = numEnv("KOZA_ROOM_TTL_MS", DEFAULT_TTL);
   const ROOM_TTL_MS = Number.isSafeInteger(configuredTTL) && configuredTTL > 0 &&
     Number.isFinite(new Date(now() + configuredTTL).getTime()) ? configuredTTL : DEFAULT_TTL;
+  // Keep the entire stop sequence below Compose's 35-second stop grace.
+  const DRAIN_MS = Math.min(30_000, numEnv("KOZA_DRAIN_MS", 5000));
 
   /* How many reverse proxies sit in front of this process and append to
    * X-Forwarded-For (Traefik/Caddy = 1). 0 = ignore the header entirely. */
@@ -59,7 +61,7 @@ function readConfig(environment, now = Date.now) {
 
   return {
     PORT, BIND_HOST: env("KOZA_BIND_HOST") || undefined, DATA_DIR, ADMIN_KEY,
-    HOST, BOX_HOST, FIXED_BASE, BOX_BASE, ROOM_TTL_MS, TRUST_PROXY, CORS_ORIGINS,
+    HOST, BOX_HOST, FIXED_BASE, BOX_BASE, ROOM_TTL_MS, DRAIN_MS, TRUST_PROXY, CORS_ORIGINS,
     BLOCKED_DOMAINS_ENV, BLOCKLIST_FILE, SAFE_BROWSING_KEY,
     TURN_SECRET, TURN_URLS, TURN_TTL_S,
     GEO_DISABLED: !/^(1|true|on|yes)$/i.test(env("KOZA_GEO_LOOKUP")),

@@ -41,16 +41,17 @@ function apiIndex(origin, roomTtlMs) {
 }
 
 function serviceStats({
-  storageReady, store, rooms, signaling, relayMetrics, policy, telemetry, now, turnConfigured,
+  storageReady, store, rooms, signaling, relayMetrics, policy, telemetry, now, turnConfigured, draining = false,
 }) {
   if (storageReady()) rooms.prune();
   const totals = storageReady() ? store.totals() : null;
   const activeRoomsCount = Object.keys(store?.rooms ?? {}).length;
   const mem = process.memoryUsage();
 
-  const storageOk = storageReady();
+  const storageOk = !!store?.ready;
+  const accepting = storageReady();
   return {
-    status: storageOk ? "operational" : "degraded",
+    status: draining ? "draining" : accepting ? "operational" : "degraded",
     version: VERSION,
     server_time: new Date(now()).toISOString(),
     node_version: process.version,
@@ -79,8 +80,8 @@ function serviceStats({
     services: {
       http_api: { ok: true, status: "operational", label: "Redirects & room registry" },
       ws_signaling: {
-        ok: storageOk,
-        status: storageOk ? "operational" : "down",
+        ok: accepting,
+        status: draining ? "draining" : accepting ? "operational" : "down",
         label: "WebRTC signaling & WebSocket relay",
       },
       turn_ice: {

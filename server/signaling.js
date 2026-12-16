@@ -68,13 +68,16 @@ function detach(socket, reason) {
 
 function createSignaling({
   rooms, allowRate, safeEqual, verifyPass, relayMetrics, saveDb,
-  storageReady, parseRequestUrl, now = Date.now, joinMs = 8000,
+  storageReady, storageAvailable = storageReady, parseRequestUrl,
+  now = Date.now, joinMs = 8000,
 }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BINARY, perMessageDeflate: false });
   // Indexed by room, then by a server-assigned peer. No scan across unrelated
   // rooms is needed to join, close, list the lobby or report activity.
   const groups = new Map();
   const lobbies = new Map();
+  let drainPromise;
+  let idle;
 
   function describe(code) {
     let receivers = 0;
@@ -92,6 +95,13 @@ function createSignaling({
       }
     }
     return count;
+  }
+
+  function finishDrain() {
+    if (idle && !pairedCount()) {
+      idle();
+      idle = undefined;
+    }
   }
 
   function clearLanes(line, role, reason) {
@@ -114,12 +124,32 @@ function createSignaling({
       detach(primary, reason);
     }
     if (line.usedRelay) saveDb();
+    finishDrain();
   }
 
   function closeRoom(code, reason) {
     detach(lobbies.get(code), reason);
     lobbies.delete(code);
     for (const line of groups.get(code)?.values() ?? []) removePair(line, reason);
+  }
+
+  function beginDrain() {
+    if (drainPromise) return drainPromise;
+    drainPromise = new Promise((resolve) => {
+      idle = resolve;
+      for (const socket of lobbies.values()) detach(socket, "server-draining");
+      lobbies.clear();
+      for (const group of groups.values()) {
+        for (const line of group.values()) {
+          if (!isOpen(line.sender) || !isOpen(line.receiver)) removePair(line, "server-draining");
+        }
+      }
+      for (const socket of wss.clients) {
+        if (!socket.profile && isOpen(socket)) reject(socket, "server-draining", 1012);
+      }
+      finishDrain();
+    });
+    return drainPromise;
   }
 
   function announceLanes(line) {
@@ -292,7 +322,7 @@ function createSignaling({
     ws.alive = true;
     if (ws.profile) {
       const { code, line } = ws.profile;
-      const room = storageReady() && rooms.getLiveRoom(code);
+      const room = storageAvailable() && rooms.getLiveRoom(code);
       if (!room || (line && line.room !== room)) return reject(ws, "no-room");
     }
     if (binary) return relayBinary(ws, data);
@@ -358,7 +388,10 @@ function createSignaling({
   function upgrade(req, socket, head) {
     const url = parseRequestUrl(req.url);
     socket.on("error", () => socket.destroy());
-    if (!storageReady() || url?.pathname.replace(/\/+$/, "") !== "/signal") return socket.destroy();
+    if (url?.pathname.replace(/\/+$/, "") !== "/signal") return socket.destroy();
+    if (!storageReady()) {
+      return socket.end("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    }
     if (!allowRate(req, "ws-connect", 240, 60_000)) {
       return socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     }
@@ -366,13 +399,20 @@ function createSignaling({
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   }
 
-  function stop() {
+  async function stop() {
     clearInterval(heartbeats);
-    for (const ws of wss.clients) ws.terminate();
-    wss.close();
+    for (const ws of wss.clients) finish(ws, "shutdown", 1012);
+    const force = setTimeout(() => {
+      for (const ws of wss.clients) ws.terminate();
+    }, 1500).unref();
+    try {
+      await new Promise((resolve) => wss.close(resolve));
+    } finally {
+      clearTimeout(force);
+    }
   }
 
-  return { closeRoom, describe, pairedCount, clients: () => wss.clients.size, upgrade, stop };
+  return { closeRoom, describe, pairedCount, clients: () => wss.clients.size, upgrade, beginDrain, stop };
 }
 
 module.exports = { createSignaling, chooseLane };
