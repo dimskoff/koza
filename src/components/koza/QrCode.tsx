@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy, X } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { copyText } from "@/lib/clipboard";
@@ -17,30 +17,40 @@ export function KozaQr({ value, size = 196 }: KozaQrProps) {
 }
 
 function QrImage({ value, size, retry }: Required<KozaQrProps> & { retry: () => void }) {
-  const holder = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [pattern, setPattern] = useState<{ grid: number; path: string } | "failed" | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    import("qr-code-styling").then((mod) => {
-      if (cancelled || !holder.current) return;
-      const qr = new mod.default({
-        width: size, height: size, type: "svg", data: value,
-        // A light quiet zone and dark modules are more reliable than an inverted QR.
-        margin: Math.ceil(size * 0.14),
-        dotsOptions: { color: "#101114", type: "square" },
-        backgroundOptions: { color: "#fff" },
-      });
-      holder.current.replaceChildren();
-      qr.append(holder.current);
-      setState("ready");
-    }).catch(() => {
-      if (!cancelled) setState("failed");
-    });
-    return () => { cancelled = true; };
-  }, [value, size]);
+    let active = true;
+    let worker: Worker | undefined;
+    const settle = (result: { grid: number; path: string } | "failed") => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      worker?.terminate();
+      setPattern(result);
+    };
+    const timer = setTimeout(() => settle("failed"), 6000);
+    // A Worker can be recreated on retry. A failed module import may keep the
+    // rejected promise for the entire page, even after the network recovers.
+    try {
+      worker = new Worker(new URL("./qr-worker.ts", import.meta.url), { type: "module" });
+      worker.onerror = (error) => { error.preventDefault(); settle("failed"); };
+      worker.onmessageerror = () => settle("failed");
+      worker.onmessage = ({ data }) => {
+        if (typeof data?.grid === "number" && typeof data.path === "string") {
+          settle({ grid: data.grid, path: data.path });
+        } else settle("failed");
+      };
+      worker.postMessage(value);
+    } catch { queueMicrotask(() => settle("failed")); }
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      worker?.terminate();
+    };
+  }, [value]);
 
-  if (state === "failed") {
+  if (pattern === "failed") {
     return (
       <div role="alert" className="text-center text-sm text-[var(--kz-mist)]">
         QR unavailable. You can still copy the link.
@@ -50,8 +60,17 @@ function QrImage({ value, size, retry }: Required<KozaQrProps> & { retry: () => 
   }
   return (
     <div className="relative max-w-full" style={{ width: size, aspectRatio: "1" }}>
-      {state === "loading" && <span className="absolute inset-0 grid place-items-center text-sm" role="status">Loading QR…</span>}
-      <div ref={holder} role="img" aria-label={`QR code for ${value}`} className="[&_svg]:h-auto [&_svg]:max-w-full" />
+      {!pattern ? (
+        <span className="absolute inset-0 grid place-items-center text-sm" role="status">Loading QR…</span>
+      ) : (
+        <div role="img" aria-label={`QR code for ${value}`}>
+          <svg width={size} height={size} viewBox={`0 0 ${pattern.grid} ${pattern.grid}`}
+            shapeRendering="crispEdges" aria-hidden="true" className="h-auto max-w-full">
+            <rect width="100%" height="100%" fill="white" />
+            <path d={pattern.path} fill="#101114" />
+          </svg>
+        </div>
+      )}
     </div>
   );
 }

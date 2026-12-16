@@ -169,6 +169,7 @@ async function main() {
         });
       }
       await run("scripts/e2e-links.js", browserEnv);
+      await run("scripts/e2e-resilience.js", browserEnv);
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "relay" });
       await run("scripts/e2e-transfer.js", { ...browserEnv, E2E_MODE: "direct" });
       if (framing) {
