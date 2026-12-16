@@ -10,8 +10,6 @@ async function main() {
   const browser = await launchBrowser();
   const external = new Set();
   const errors = [];
-  let blockChunks = false;
-  let blockedChunks = 0;
   try {
     async function openFixture() {
       const context = await browser.newContext({
@@ -22,10 +20,6 @@ async function main() {
         const url = new URL(route.request().url());
         if (["http:", "https:"].includes(url.protocol) && ![site, api, box].includes(url.origin)) {
           external.add(url.origin);
-          return route.abort();
-        }
-        if (blockChunks && url.origin === site && url.pathname.startsWith("/_next/static/chunks/") && url.pathname.endsWith(".js")) {
-          blockedChunks++;
           return route.abort();
         }
         return route.continue();
@@ -54,6 +48,19 @@ async function main() {
       Object.defineProperty(globalThis.navigator, "clipboard", {
         value: { writeText: async () => { throw new DOMException("Test profile denies clipboard", "NotAllowedError"); } },
       });
+      const Worker = globalThis.Worker;
+      globalThis.Worker = new Proxy(Worker, {
+        construct(target, [url, options]) {
+          if (globalThis.kozaFailNextWorker) {
+            globalThis.kozaFailNextWorker = false;
+            globalThis.kozaQrWorkerUnavailable = true;
+            // A real 404 on a loopback worker asset. Not all Playwright engines
+            // can intercept a worker's initial request with context.route.
+            url = new URL("/_next/static/koza-qr-fixture-not-found.js", globalThis.location.href);
+          }
+          return Reflect.construct(target, [url, options]);
+        },
+      });
     });
     await page.goto(site + "/");
     await page.getByLabel("Destination URL to shorten").fill("https://example.net/resilience-fixture");
@@ -68,11 +75,11 @@ async function main() {
     assert.equal(await page.evaluate(() => globalThis.localStorage.getItem("koza_links_v2")), null);
     const qr = page.locator("fieldset").getByRole("button", { name: "Show QR code" });
     await qr.waitFor();
-    blockChunks = true;
+    await page.evaluate(() => { globalThis.kozaFailNextWorker = true; });
     await qr.press("Enter");
     const dialog = page.getByRole("dialog", { name: "QR code for the short link" });
     await dialog.getByRole("alert").filter({ hasText: "QR unavailable" }).waitFor();
-    assert.ok(blockedChunks > 0, "Test must reject a real browser chunk request");
+    assert.ok(await page.evaluate(() => globalThis.kozaQrWorkerUnavailable), "Test must request an unavailable worker");
     assert.equal(await dialog.getByText(link.short_url, { exact: true }).textContent(), link.short_url);
     const copy = dialog.getByRole("button", { name: "Copy link" });
     await copy.press("Enter");
@@ -83,7 +90,6 @@ async function main() {
     await manual.waitFor({ state: "hidden" });
     await dialog.getByRole("button", { name: "Close QR" }).waitFor();
     assert.ok(await copy.evaluate((el) => el === el.ownerDocument.activeElement));
-    blockChunks = false;
     await dialog.getByRole("button", { name: "Retry QR" }).click();
     await dialog.getByRole("img", { name: "QR code for " + link.short_url }).locator("svg").waitFor();
     assert.deepEqual([...external], []);
