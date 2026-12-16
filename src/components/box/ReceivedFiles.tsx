@@ -2,7 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Download, FileArchive, X } from "lucide-react";
+import { Check, ChevronDown, Download, FileArchive, X } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDuration, fmtSpeed, prettySize } from "./lib";
 import { isPreviewable, PhotoGallery } from "./PhotoGallery";
@@ -51,14 +51,16 @@ export function ReceivedFiles({ view, code, release }: {
   };
 
   return (
-    <div data-testid="box-received" className="space-y-4">
-      <div className="kz-inset flex items-center gap-3 p-4">
-        <Check className="h-6 w-6 shrink-0 text-emerald-400" aria-hidden />
+    <div data-testid="box-received" className="space-y-5">
+      <div className="flex items-center gap-3">
+        <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-emerald-400/10">
+          <Check className="size-6 text-emerald-300" strokeWidth={2.25} aria-hidden />
+        </div>
         <div>
-          <p data-testid={confirmed ? "box-verified" : undefined} role="status" className="text-base font-medium text-[var(--kz-mist)]">
+          <p data-testid={confirmed ? "box-verified" : undefined} role="status" className="text-base font-semibold text-[var(--kz-mist)]">
             {confirmed ? "Received and verified" : "Verified files available"}
           </p>
-          <p className="kz-mono mt-1 text-[11px] leading-relaxed text-[var(--kz-ash)]">
+          <p className="mt-1 text-[13px] leading-5 text-[var(--kz-ash)] tabular-nums">
             {files.length} file{files.length === 1 ? "" : "s"} · {prettySize(total)}
             {total > 0 && <> · {fmtDuration(view.elapsed)}</>}
             {total > 0 && view.elapsed > 0 && <> · {fmtSpeed(total * 1000 / view.elapsed)}</>}
@@ -71,30 +73,35 @@ export function ReceivedFiles({ view, code, release }: {
           : "Save the files you want to keep before leaving this page."}
       </p>
       {media.length > 0 && <PhotoGallery items={media} onDownload={(file) => saveBlob(file.blob, file.name)} />}
-      <ul className="kz-inset divide-y divide-[var(--kz-hairline)]" aria-label="Verified files">
+      <ul className="divide-y divide-[var(--kz-hairline)] border-y border-[var(--kz-hairline)]" aria-label="Verified files">
         {files.map((file) => (
-          <li key={file.index} className="flex items-start gap-3 px-3.5 py-3">
-            <FileGlyph name={file.name} />
-            <div className="min-w-0 flex-1">
-              <p className="kz-mono break-all text-[13px] text-[var(--kz-mist)]">{file.name}</p>
-              <p className="kz-mono mt-1 text-xs text-[var(--kz-ash)]">{prettySize(file.size)}</p>
-              <details className="mt-1 text-xs text-[var(--kz-ash)]">
-                <summary className="cursor-pointer">SHA-256 checksum</summary>
-                <code className="mt-2 block select-all break-all">{file.digest}</code>
-              </details>
+          <li key={file.index} className="py-3">
+            <div className="flex items-center gap-3">
+              <FileGlyph name={file.name} />
+              <div className="min-w-0 flex-1">
+                <p dir="auto" className="text-[15px] font-medium [overflow-wrap:anywhere]">{file.name}</p>
+                <p className="kz-mono mt-0.5 text-[13px] text-[var(--kz-ash)]">{prettySize(file.size)}</p>
+              </div>
+              <button type="button" onClick={() => saveBlob(file.blob, file.name)} data-testid="box-save"
+                className="kz-ghost-btn flex size-11 shrink-0 cursor-pointer items-center justify-center gap-2 text-sm font-medium sm:w-auto sm:px-3"
+                aria-label={`Save ${file.name}`}>
+                <Download className="size-[18px]" aria-hidden /> <span className="hidden sm:inline">Save</span>
+              </button>
             </div>
-            <button type="button" onClick={() => saveBlob(file.blob, file.name)} data-testid="box-save"
-              className="kz-ghost-btn flex shrink-0 cursor-pointer items-center gap-1 self-center rounded-lg p-2 text-xs"
-              aria-label={`Save ${file.name}`}>
-              <Download className="h-4 w-4" /> Save
-            </button>
+            <details className="group mt-1 text-[13px] text-[var(--kz-ash)]">
+              <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1.5 rounded-lg px-1 hover:text-[var(--kz-mist)] sm:ml-12">
+                <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden />
+                SHA-256 checksum
+              </summary>
+              <code className="kz-mono block select-all break-all rounded-lg bg-white/[0.045] p-3">{file.digest}</code>
+            </details>
           </li>
         ))}
       </ul>
       {canZip(files) && (
         progress === null ? (
           <button onClick={archive} data-testid="box-zip"
-            className="kz-neutral-btn flex h-11 w-full cursor-pointer items-center justify-center gap-2 text-sm">
+            className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-[15px]">
             <FileArchive className="h-4 w-4" /> Download ZIP
           </button>
         ) : (
@@ -103,7 +110,7 @@ export function ReceivedFiles({ view, code, release }: {
           </button>
         )
       )}
-      <button onClick={release} className="kz-ghost-btn flex w-full items-center justify-center gap-2 p-2 text-xs">
+      <button onClick={release} className="kz-ghost-btn flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 p-2 text-sm">
         Release files from this tab
       </button>
     </div>

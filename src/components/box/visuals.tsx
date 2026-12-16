@@ -3,6 +3,7 @@
 
 import {
   Archive,
+  Check,
   File as FileIcon,
   FileText,
   Film,
@@ -66,23 +67,23 @@ export function FingerprintHover({ fingerprint }: { fingerprint: string }) {
     <>
       <button
         type="button"
-        className="kz-mono inline-flex items-center gap-1 rounded-md p-1 text-[11px] text-[var(--kz-ash)] hover:bg-white/[0.04] hover:text-[var(--kz-mist)]"
+        className="kz-mono inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-2 text-[13px] text-[var(--kz-ash)] hover:bg-white/[0.05] hover:text-[var(--kz-mist)]"
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
         aria-label="Show session ID"
       >
-        <Fingerprint className="h-4 w-4 text-[var(--kz-coral)]" />
+        <Fingerprint className="size-[18px] text-[var(--kz-ash)]" aria-hidden />
         <span className="hidden sm:inline">{fingerprint.slice(0, 9)}</span>
       </button>
       {open && (
         <Dialog label="Session ID" onClose={() => setOpen(false)}>
-          <div className="kz-key m-auto w-full max-w-sm p-5">
-            <h2 className="text-sm font-medium">Session ID</h2>
+          <div className="kz-edge m-auto w-full max-w-sm p-6">
+            <h2 className="flex items-center gap-2 text-lg font-semibold"><Fingerprint className="size-5 text-[var(--kz-coral)]" aria-hidden /> Session ID</h2>
             <p className="kz-mono mt-3 select-all break-all text-sm">{fingerprint}</p>
-            <p className="mt-3 text-xs leading-relaxed text-[var(--kz-ash)]">
+            <p className="mt-3 text-sm leading-relaxed text-[var(--kz-ash)]">
               Compare this ID with the other person to identify the room. It is not a file checksum.
             </p>
-            <button type="button" className="kz-neutral-btn mt-4 w-full p-2 text-sm" onClick={() => setOpen(false)}>Close</button>
+            <button type="button" className="kz-neutral-btn mt-5 min-h-11 w-full cursor-pointer p-2 text-sm" onClick={() => setOpen(false)}>Close</button>
           </div>
         </Dialog>
       )}
@@ -90,11 +91,18 @@ export function FingerprintHover({ fingerprint }: { fingerprint: string }) {
   );
 }
 
-/* ── TransferPanel — one honest transfer readout ─────────────── */
+/** Native checkbox semantics, shared by both ends of a transfer. */
+export const boxSwitchClass =
+  "relative h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-white/20 transition-colors " +
+  "before:absolute before:left-1 before:top-1 before:size-4 before:rounded-full before:bg-white before:transition-transform " +
+  "checked:bg-[var(--kz-coral)] checked:before:translate-x-4 checked:before:bg-[#211110] " +
+  "disabled:cursor-not-allowed disabled:opacity-65 forced-colors:appearance-auto forced-colors:before:hidden";
+
 export interface PanelFile {
   name: string;
   size: number;
   done: number;
+  verified?: boolean;
 }
 
 export function TransferPanel({
@@ -117,79 +125,45 @@ export function TransferPanel({
   caption?: string;
 }) {
   const allDone = pct >= 100;
+  const single = files.length === 1;
   return (
-    <div className="kz-inset overflow-hidden">
+    <div>
       <span className="sr-only" role="status">{allDone ? "All bytes received" : moved > 0 ? "Receiving files" : "Waiting for file data"}</span>
-      <div className="px-4 pb-3.5 pt-4">
-        <div className="flex items-baseline justify-between gap-3">
-          <p className="kz-mono text-[28px] font-medium leading-none tracking-tight text-[var(--kz-mist)]">
-            {allDone ? 100 : Math.floor(pct)}
-            <span className="text-[14px] text-[var(--kz-smoke)]">%</span>
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <p className="text-[40px] font-semibold leading-none tracking-tight text-[var(--kz-mist)] tabular-nums sm:text-5xl">
+          {allDone ? 100 : Math.floor(pct)}<span className="ml-0.5 text-2xl text-[var(--kz-coral)]">%</span>
+        </p>
+        <div className="ms-auto text-right">
+          <p className="text-[15px] font-medium tabular-nums">
+            {allDone ? "All bytes received" : etaMs > 0 ? `${fmtEta(etaMs)} left` : "Estimating time…"}
           </p>
-          <p className="kz-mono text-right text-[11.5px] leading-relaxed text-[var(--kz-smoke)]">
-            {prettyPair(moved, total)}
-            {" · "}
-            <span className="text-[var(--kz-ash)]">{fmtSpeed(bps)}</span>
-            {" · "}
-            {allDone ? (
-              <span className="text-emerald-400">{doneLabel}</span>
-            ) : etaMs > 0 ? (
-              <span className="text-[var(--kz-ash)]">{fmtEta(etaMs)} left</span>
-            ) : (
-              "estimating…"
-            )}
+          <p className="mt-0.5 text-[13px] tabular-nums text-[var(--kz-ash)]">
+            {prettyPair(moved, total)}{bps > 0 && <> · {fmtSpeed(bps)}</>}
           </p>
         </div>
-        <div className="mt-3">
-          <Progress
-            aria-label="Overall transfer progress"
-            value={Math.min(100, pct)}
-            className="h-1.5"
-            indicatorClassName={
-              allDone
-                ? "bg-none bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.5)]"
-                : undefined
-            }
-          />
-        </div>
-        {caption && (
-          <p className="kz-mono mt-2.5 text-[10.5px] uppercase tracking-wider text-[var(--kz-smoke)]">
-            {caption}
-          </p>
-        )}
       </div>
+      <Progress aria-label="Overall transfer progress" value={Math.min(100, pct)}
+        className="mt-4 h-2.5 bg-white/10" indicatorClassName="rounded-full bg-none bg-[var(--kz-coral)] shadow-none" />
+      {caption && <p className="mt-2 text-[13px] leading-5 text-[var(--kz-ash)]">{caption}</p>}
 
-      {/* per-file progress */}
-      <ul
-        className="divide-y divide-[var(--kz-hairline)] border-t border-[var(--kz-hairline)]"
-        aria-label="File progress"
-      >
+      <ul className="kz-scroll mt-4 max-h-60 divide-y divide-[var(--kz-hairline)] overflow-y-auto" aria-label="File progress">
         {files.map((f, i) => {
-          const fPct = f.size > 0 ? Math.min(100, (f.done / f.size) * 100) : allDone ? 100 : 0;
-          const fDone = f.size > 0 ? fPct >= 100 : f.done > 0 || allDone;
+          const fPct = f.size > 0 ? Math.min(100, (f.done / f.size) * 100) : f.verified || allDone ? 100 : 0;
           return (
-            <li key={`${f.name}-${i}`} className="px-4 py-2.5">
-              <div className="flex items-baseline justify-between gap-3">
-                <p className="kz-mono truncate text-[12.5px] text-[var(--kz-mist)]">{f.name}</p>
-                <p className="kz-mono shrink-0 text-[11px] text-[var(--kz-smoke)]">
-                  {fDone ? (
-                    <span className="text-emerald-400">{doneLabel}</span>
-                  ) : f.done > 0 ? (
-                    `${Math.floor(fPct)}% · ${prettySize(f.done)}`
-                  ) : (
-                    prettySize(f.size)
-                  )}
-                </p>
-              </div>
-              <div className="mt-1.5">
-                <Progress
-                  aria-label={`Progress for ${f.name}, file ${i + 1}`}
-                  value={fPct}
-                  className="h-1"
-                  indicatorClassName={
-                    fDone ? "bg-none bg-emerald-400 shadow-none" : "shadow-none"
-                  }
-                />
+            <li key={`${f.name}-${i}`} className="flex items-center gap-3 py-2.5">
+              <FileGlyph name={f.name} />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p title={f.name} dir="auto" className="min-w-0 text-[15px] font-medium [overflow-wrap:anywhere]">{f.name}</p>
+                  <span className="text-[13px] text-[var(--kz-ash)] tabular-nums">
+                    {f.verified ? (
+                      <span className="flex items-center gap-1 text-emerald-300"><Check className="size-4" aria-hidden /> Verified</span>
+                    ) : fPct === 100 ? doneLabel : single || !f.done ? prettySize(f.size) : `${Math.floor(fPct)}% · ${prettySize(f.done)}`}
+                  </span>
+                </div>
+                <Progress aria-label={`Progress for ${f.name}, file ${i + 1}`} value={fPct}
+                  className={single ? "sr-only" : "mt-2 h-1"}
+                  indicatorClassName={f.verified ? "bg-none bg-emerald-400 shadow-none" : "bg-none bg-[var(--kz-coral)] shadow-none"} />
               </div>
             </li>
           );
@@ -199,44 +173,14 @@ export function TransferPanel({
   );
 }
 
-/* ── file glyph by extension ─────────────────────────────────── */
+const fileIcons = { image: ImageIcon, video: Film, audio: Music, archive: Archive, doc: FileText, file: FileIcon };
+
 export function FileGlyph({ name }: { name: string }) {
-  const cat = fileCategory(name);
-  const cls =
-    "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--kz-hairline)] bg-white/[0.04]";
-  if (cat === "image")
-    return (
-      <span className={cls} aria-hidden="true">
-        <ImageIcon className="h-4 w-4 text-[var(--kz-coral)]" />
-      </span>
-    );
-  if (cat === "video")
-    return (
-      <span className={cls} aria-hidden="true">
-        <Film className="h-4 w-4 text-[var(--kz-ash)]" />
-      </span>
-    );
-  if (cat === "audio")
-    return (
-      <span className={cls} aria-hidden="true">
-        <Music className="h-4 w-4 text-[var(--kz-ash)]" />
-      </span>
-    );
-  if (cat === "archive")
-    return (
-      <span className={cls} aria-hidden="true">
-        <Archive className="h-4 w-4 text-[var(--kz-ash)]" />
-      </span>
-    );
-  if (cat === "doc")
-    return (
-      <span className={cls} aria-hidden="true">
-        <FileText className="h-4 w-4 text-[var(--kz-ash)]" />
-      </span>
-    );
+  const category = fileCategory(name);
+  const Glyph = fileIcons[category as keyof typeof fileIcons] ?? FileIcon;
   return (
-    <span className={cls} aria-hidden="true">
-      <FileIcon className="h-4 w-4 text-[var(--kz-ash)]" />
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-white/[0.065] text-[var(--kz-ash)]" aria-hidden>
+      <Glyph className="size-5" strokeWidth={1.7} />
     </span>
   );
 }

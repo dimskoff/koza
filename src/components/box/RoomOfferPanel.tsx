@@ -3,8 +3,8 @@
 
 import { useState } from "react";
 import { useHydrated } from "@/lib/use-hydrated";
-import { ArrowRight, KeyRound, Lock, RotateCcw, X } from "lucide-react";
-import { FileGlyph } from "./visuals";
+import { ChevronDown, Clock3, Download, FolderOpen, KeyRound, Lock, RotateCcw, X } from "lucide-react";
+import { boxSwitchClass, FileGlyph, PeerSpin } from "./visuals";
 import { prettySize } from "./lib";
 import { isPreviewable } from "./PhotoGallery";
 import type { ReceiverSession, ReceiverView, StorageChoice } from "./receiver-session";
@@ -24,102 +24,132 @@ export function RoomOfferPanel({ session, view, offer }: {
   const selected = choice ?? (single && !isPreviewable(offer.files[0].name) ? "download" : "review");
   const unlocking = view.stage === "unlocking";
 
+  const expires = new Date(offer.expiresAt);
+  const bytes = prettySize(offer.totalBytes);
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5 sm:space-y-6">
       <div>
-        <p className="text-sm font-medium text-[var(--kz-mist)]">
-          {offer.fileCount} file{offer.fileCount === 1 ? "" : "s"} · {prettySize(offer.totalBytes)}
-        </p>
-        <p className="mt-1 text-xs text-[var(--kz-ash)]">
-          Expires <time dateTime={new Date(offer.expiresAt).toISOString()}>{new Date(offer.expiresAt).toLocaleString()}</time>.
-          {" "}Transfers stop at expiry.
+        {(!single || offer.locked) && !offer.reserved && (
+          <p className="flex items-center gap-2 text-base font-semibold">
+            {offer.locked && <Lock className="size-4 text-[var(--kz-coral)]" aria-hidden />}
+            {offer.fileCount} file{offer.fileCount === 1 ? "" : "s"}
+            <span className="font-normal text-[var(--kz-ash)]">· {bytes}</span>
+          </p>
+        )}
+        {offer.files.length > 0 && (
+          <ul className={single ? "" : "kz-scroll mt-3 max-h-52 divide-y divide-[var(--kz-hairline)] overflow-y-auto pe-1"}
+            aria-label="Incoming files">
+            {offer.files.map((file, i) => (
+              <li key={i} className={single ? "flex items-center gap-3" : "flex items-center gap-3 py-2.5"}>
+                <FileGlyph name={file.name} />
+                <div className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <p dir="auto" className="min-w-0 text-[15px] font-medium [overflow-wrap:anywhere] sm:text-base">{file.name}</p>
+                  <span className="kz-mono shrink-0 text-[13px] text-[var(--kz-ash)]">{prettySize(file.size)}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-3 flex items-start gap-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+          <Clock3 className="mt-0.5 size-4 shrink-0 text-[var(--kz-smoke)]" aria-hidden />
+          <span>
+            Transfers stop at{" "}
+            <time dateTime={expires.toISOString()} title={expires.toLocaleString()}>
+              {expires.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })},{" "}
+              {expires.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
+            </time>
+          </span>
         </p>
       </div>
-      {offer.files.length > 0 && (
-        <ul className="kz-inset divide-y divide-[var(--kz-hairline)]" aria-label="Incoming files">
-          {offer.files.map((file, i) => (
-            <li key={i} className="flex items-center gap-3 px-3.5 py-3">
-              <FileGlyph name={file.name} />
-              <p className="kz-mono min-w-0 flex-1 break-all text-[13px] text-[var(--kz-mist)]">{file.name}</p>
-              <p className="kz-mono shrink-0 text-[11.5px] text-[var(--kz-smoke)]">{prettySize(file.size)}</p>
-            </li>
-          ))}
-        </ul>
-      )}
       {offer.directOnly && hydrated && !canDirect ? (
-        <p role="alert" className="text-sm text-[var(--kz-ash)]">
+        <p role="alert" className="border-t border-[var(--kz-hairline)] pt-4 text-sm leading-relaxed text-[var(--kz-ash)]">
           This room requires a direct WebRTC connection. Open it in a browser with WebRTC support. No file data was relayed.
         </p>
       ) : offer.reserved || !offer.online ? (
-        <div className="space-y-3">
-          <p role="status" className="text-sm text-[var(--kz-ash)]">
+        <div className="space-y-4 border-t border-[var(--kz-hairline)] pt-4">
+          <p role="status" className="flex items-start gap-2 text-sm leading-relaxed text-[var(--kz-ash)]">
+            {view.waiting && <PeerSpin size={16} />}
             {offer.reserved ? "No files have been offered in this room."
-              : view.waiting ? "Waiting for the sender to come online. Checking for up to 30 seconds…"
-              : "The sender is offline. Ask them to reopen this line, then check again."}
+              : view.waiting ? "Checking for the sender for up to 30 seconds…"
+              : "Ask the sender to reopen this line, then check again."}
           </p>
-          <button className="kz-neutral-btn flex h-11 w-full items-center justify-center gap-2 text-sm"
+          <button className="kz-neutral-btn flex h-11 w-full cursor-pointer items-center justify-center gap-2 text-sm"
             onClick={view.waiting ? session.cancel : session.probe}>
-            {view.waiting ? <X className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
+            {view.waiting ? <X className="size-4" aria-hidden /> : <RotateCcw className="size-4" aria-hidden />}
             {view.waiting ? "Cancel" : "Check again"}
           </button>
         </div>
       ) : offer.locked ? (
-        <form className="space-y-3" onSubmit={(event) => {
+        <form className="space-y-3 border-t border-[var(--kz-hairline)] pt-5" onSubmit={(event) => {
           event.preventDefault();
           session.unlock(password);
           setPassword("");
         }}>
-          <p className="flex items-center gap-2 text-sm text-[var(--kz-ash)]">
-            <Lock className="h-4 w-4 shrink-0" /> Unlock to review the file names before receiving.
-          </p>
-          <div className="kz-inset flex flex-wrap items-center gap-2 p-2 pl-3.5">
-            <KeyRound className="h-4 w-4 shrink-0 text-[var(--kz-coral)]" />
-            <input data-testid="box-password" value={password} type="password" autoComplete="off"
-              aria-label="Room password" placeholder="Password" disabled={unlocking}
-              onChange={(e) => setPassword(e.target.value)}
-              className="kz-mono h-9 min-w-24 flex-1 bg-transparent text-[13px] text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)]" />
+          <label htmlFor="box-lock" className="block text-[15px] font-medium">Enter the password to see the file names</label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="kz-inset flex min-w-0 flex-1 items-center gap-2.5 px-3.5">
+              <KeyRound className="size-[18px] shrink-0 text-[var(--kz-smoke)]" aria-hidden />
+              <input id="box-lock" data-testid="box-password" value={password} type="password" autoComplete="off"
+                aria-label="Room password" placeholder="Room password" disabled={unlocking}
+                aria-invalid={Boolean(view.error)} aria-describedby={view.error ? "box-lock-error" : undefined}
+                onChange={(e) => setPassword(e.target.value)}
+                className="h-12 min-w-0 flex-1 bg-transparent text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)]" />
+            </div>
             <button type="submit" data-testid="box-unlock" disabled={!password.trim() || unlocking}
-              className="kz-cta flex h-9 shrink-0 items-center rounded-[9px] px-4 text-sm disabled:cursor-not-allowed disabled:opacity-60">
+              className="kz-cta flex h-12 shrink-0 cursor-pointer items-center justify-center px-6 text-[15px] disabled:cursor-not-allowed disabled:opacity-60">
               {unlocking ? "Unlocking…" : "Unlock"}
             </button>
           </div>
-          {view.error && <p role="alert" className="text-sm text-[var(--kz-coral)]">{view.error}</p>}
+          {view.error && <p id="box-lock-error" role="alert" className="text-sm text-[var(--kz-coral)]">{view.error}</p>}
         </form>
       ) : (
         <>
-          <label className="flex items-center gap-2 text-sm text-[var(--kz-mist)]">
-            <input type="checkbox" checked={directOnly} disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
-              aria-describedby="box-receiver-transport-note"
-              onChange={(e) => setDirectOnly(e.target.checked)} />
-            Direct connections only
-          </label>
-          <p id="box-receiver-transport-note" className="text-xs leading-relaxed text-[var(--kz-ash)]">
-            {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
-              : directOnly ? "No relay for file data. The transfer will stop if no direct route is available."
-              : "By receiving you allow a relay to carry file data while a direct route is unavailable."}
-          </p>
-          {single && (
-            <label className="block text-xs text-[var(--kz-ash)]">
-              How to receive
-              <select value={selected} onChange={(e) => setChoice(e.target.value as StorageChoice)}
-                data-testid="box-storage" className="kz-inset mt-2 block h-11 w-full px-3 text-sm text-[var(--kz-mist)] [color-scheme:dark]">
-                <option value="download">Request a browser download</option>
-                <option value="review">Review here, then save</option>
-                {view.canWrite && <option value="disk">Write directly to a chosen file</option>}
-              </select>
-            </label>
-          )}
-          <p className="text-xs leading-relaxed text-[var(--kz-ash)]">
-            {selected === "disk"
-              ? "Choose a destination first. The browser commits the file after its SHA-256 checksum matches."
-              : <>{!single && "Save individually or as one ZIP after receipt. "}
-                This tab will hold {prettySize(offer.totalBytes)} until you release the files. Large transfers may exceed browser storage.
-                {single && view.canWrite && " For large files, choose direct writing."}</>}
-          </p>
+          <div className="space-y-4 border-t border-[var(--kz-hairline)] pt-5">
+            <div>
+              {single && (
+                <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <label htmlFor="box-storage" className="text-[15px] font-medium">How to receive</label>
+                  <div className="relative min-w-0 sm:w-64">
+                    <select id="box-storage" value={selected} onChange={(e) => setChoice(e.target.value as StorageChoice)}
+                      aria-describedby="box-storage-note" data-testid="box-storage"
+                      className="kz-inset block h-11 w-full cursor-pointer appearance-none px-3 pr-9 text-base text-[var(--kz-mist)] [color-scheme:dark] sm:text-sm">
+                      <option value="download">Browser download</option>
+                      <option value="review">Review here, then save</option>
+                      {view.canWrite && <option value="disk">Save directly to disk</option>}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-[var(--kz-ash)]" aria-hidden />
+                  </div>
+                </div>
+              )}
+              <p id="box-storage-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
+                {selected === "disk"
+                  ? "Choose where to save. The file is committed only after its SHA-256 checksum matches."
+                  : <>{!single && "Save individually or as a ZIP after receipt. "}
+                    This tab holds {bytes} until you release {single ? "the file" : "the files"}.
+                    {single && view.canWrite ? " For large files, save directly to disk." : " Large files may exceed browser storage."}</>}
+              </p>
+            </div>
+            <div>
+              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4 text-[15px] font-medium">
+                Direct connections only
+                <input type="checkbox" className={boxSwitchClass} checked={directOnly}
+                  disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
+                  aria-describedby="box-receiver-transport-note"
+                  onChange={(e) => setDirectOnly(e.target.checked)} />
+              </label>
+              <p id="box-receiver-transport-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
+                {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
+                  : directOnly ? "No relay. The transfer stops if a direct connection is unavailable."
+                  : "By receiving, you allow a relay to carry file data if a direct connection is unavailable."}
+              </p>
+            </div>
+          </div>
           <button data-testid="box-receive" onClick={() => void session.start(selected, directOnly)}
-            className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-sm">
+            aria-describedby="box-receiver-transport-note box-storage-note"
+            className="kz-cta flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-[15px]">
+            {selected === "disk" ? <FolderOpen className="size-[18px] shrink-0" aria-hidden /> : <Download className="size-[18px] shrink-0" aria-hidden />}
             {selected === "disk" ? "Choose destination & receive" : single ? "Receive file" : "Receive files"}
-            <ArrowRight className="h-4 w-4" />
           </button>
         </>
       )}

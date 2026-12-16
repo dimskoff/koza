@@ -3,7 +3,6 @@
 
 import { useEffect, useState } from "react";
 import { Dialog } from "@/components/ui/dialog";
-import { AnimatePresence, motion } from "framer-motion";
 import { ChevronLeft, ChevronRight, Download, Play, X } from "lucide-react";
 import { prettySize } from "./lib";
 import { VideoPlayer } from "./VideoPlayer";
@@ -75,6 +74,8 @@ function Preview({ item, thumbnail = false, single = false }: {
     );
   }
   return (
+    // A verified, ephemeral local Blob URL is not available to the Next image optimizer.
+    // eslint-disable-next-line @next/next/no-img-element
     <img
       src={src}
       alt={item.name}
@@ -107,37 +108,32 @@ export function PhotoGallery({
   return (
     <>
       <div className={`grid gap-2 ${single ? "grid-cols-1" : "grid-cols-2 sm:grid-cols-3"}`}>
-        <AnimatePresence initial={true}>
-          {items.map((it) => (
-            <motion.div
-              key={`${it.index}-${it.name}`}
-              initial={{ opacity: 0, filter: "blur(6px)" }}
-              animate={{ opacity: 1, filter: "blur(0px)" }}
-              transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-              className={`group relative overflow-hidden rounded-xl border border-[var(--kz-hairline)] bg-black/40 ${
-                single ? "max-h-[420px]" : "aspect-square"
-              }`}
+        {items.map((it) => (
+          <div
+            key={`${it.index}-${it.name}`}
+            className={`group relative overflow-hidden rounded-xl border border-[var(--kz-hairline)] bg-black/40 ${
+              single ? "max-h-[420px]" : "aspect-square"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setOpen(it.index)}
+              className="block h-full w-full cursor-zoom-in"
+              aria-label={`Open ${it.name}`}
             >
-              <button
-                type="button"
-                onClick={() => setOpen(it.index)}
-                className="block h-full w-full cursor-zoom-in"
-                aria-label={`Open ${it.name}`}
-              >
-                <Preview item={it} thumbnail single={single} />
-              </button>
-              <button
-                type="button"
-                onClick={() => onDownload(it)}
-                className="absolute bottom-2 right-2 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-black/60 text-white/90 opacity-90 backdrop-blur transition hover:bg-black/80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
-                aria-label={`Download ${it.name}`}
-                title="Download"
-              >
-                <Download className="h-4 w-4" />
-              </button>
-            </motion.div>
-          ))}
-        </AnimatePresence>
+              <Preview item={it} thumbnail single={single} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDownload(it)}
+              className="absolute bottom-2 right-2 flex size-11 cursor-pointer items-center justify-center rounded-xl bg-black/65 text-white/90 backdrop-blur transition hover:bg-black/85 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
+              aria-label={`Download ${it.name}`}
+              title="Download"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+          </div>
+        ))}
       </div>
 
       {current && (
@@ -158,8 +154,8 @@ export function PhotoGallery({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="min-w-0">
-                <p className="kz-mono truncate text-[13px] text-white/90">{current.name}</p>
-                <p className="kz-mono text-[11px] text-white/75">
+                <p className="truncate text-[15px] font-medium text-white/95">{current.name}</p>
+                <p className="mt-0.5 text-[13px] text-white/75">
                   {prettySize(current.size)}
                   {items.length > 1 && ` · ${position + 1} / ${items.length}`}
                 </p>
@@ -168,14 +164,14 @@ export function PhotoGallery({
                 <button
                   type="button"
                   onClick={() => onDownload(current)}
-                  className="kz-cta flex h-9 cursor-pointer items-center gap-1.5 rounded-[9px] px-3.5 text-[12.5px]"
+                  className="kz-cta flex h-11 min-w-11 cursor-pointer items-center justify-center gap-2 px-3 text-sm"
                 >
-                  <Download className="h-3.5 w-3.5" /> Download
+                  <Download className="size-[18px]" aria-hidden /> <span className="max-sm:sr-only">Download</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setOpen(null)}
-                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-white/80 hover:bg-white/10"
+                  className="flex size-11 cursor-pointer items-center justify-center rounded-lg text-white/80 hover:bg-white/10"
                   aria-label="Close preview"
                 >
                   <X className="h-5 w-5" />

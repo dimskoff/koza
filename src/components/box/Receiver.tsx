@@ -2,10 +2,9 @@
 "use client";
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { ArrowRight, RotateCcw, Timer, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, Hash, RotateCcw, Timer, TriangleAlert, X } from "lucide-react";
 import { KozaToaster } from "../KozaToaster";
 import { switchTo, useTransferGuard } from "../transition";
-import { Skeleton } from "@/components/ui/skeleton";
 import { BoxFooter, BoxNav } from "./Sections";
 import { FingerprintHover, PeerSpin, TransferPanel } from "./visuals";
 import { TransportBadge } from "./TransportBadge";
@@ -37,9 +36,11 @@ function ProgressPanel({ view }: { view: ReceiverView }) {
   return (
     <TransferPanel pct={pct} moved={moved} total={total} bps={speed}
       etaMs={speed > 0 ? ((total - moved) / speed) * 1000 : 0}
-      files={offer.files.map((file, i) => ({ ...file, done: progress[i] ?? 0 }))}
+      files={offer.files.map((file, i) => ({
+        ...file, done: progress[i] ?? 0, verified: view.received.some((result) => result.index === i),
+      }))}
       doneLabel="bytes received"
-      caption={`${view.received.length} of ${offer.fileCount} verified · keep this tab open`}
+      caption={`${view.received.length} of ${offer.fileCount} verified`}
     />
   );
 }
@@ -53,6 +54,8 @@ export function Receiver({ code }: { code: string }) {
   const heading = stage === "offer" && offer && !offer.online
     ? view.waiting ? "Waiting for sender" : "Sender offline"
     : headings[stage];
+
+  const split = heading.lastIndexOf(" ");
 
   useEffect(() => {
     session.probe();
@@ -71,48 +74,40 @@ export function Receiver({ code }: { code: string }) {
     <div className="kz-root flex min-h-dvh flex-col">
       <KozaToaster />
       <BoxNav />
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-8">
-        <h1 className="text-balance text-center text-3xl font-medium tracking-tight text-[var(--kz-mist)] sm:text-4xl"
-          aria-live="polite">
-          {heading}<span className="text-[var(--kz-coral)]">.</span>
+      <main className="kz-main">
+        <h1 className="kz-headline" aria-live="polite">
+          {heading.slice(0, split)}{" "}
+          <span>{heading.slice(split + 1)}.</span>
         </h1>
-        <div className="kz-edge mt-7 w-full max-w-xl overflow-hidden">
-          <div className="kz-mono flex flex-wrap items-center justify-between gap-2 border-b border-[var(--kz-hairline)] px-5 py-3 text-[11px] text-[var(--kz-ash)]">
-            <span className="shrink-0 select-all uppercase tracking-wider">Room {code.toUpperCase()}</span>
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {offer?.fingerprint && <FingerprintHover fingerprint={offer.fingerprint} />}
-              {(active || stage === "done" || view.traffic) && <TransportBadge mode={view.transport} traffic={view.traffic} />}
-              {stage === "receiving" && view.elapsed > 0 && (
-                <span className="flex items-center gap-1">
-                  <Timer className="h-3.5 w-3.5" /> {fmtDuration(view.elapsed)}
-                </span>
-              )}
+        <div className="kz-edge mt-8 w-full max-w-2xl">
+          <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-3 border-b border-[var(--kz-hairline)] px-4 py-1.5 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--kz-ash)]">
+              <Hash className="size-4 shrink-0 text-[var(--kz-smoke)]" aria-hidden />
+              Room
+              <span className="kz-mono select-all break-all font-medium tracking-wide text-[var(--kz-mist)]">
+                {code.toUpperCase()}
+              </span>
             </div>
+            {offer?.fingerprint && <FingerprintHover fingerprint={offer.fingerprint} />}
           </div>
-          <div className="space-y-4 p-5 sm:p-6">
+          <div className="space-y-5 p-4 sm:space-y-6 sm:p-6">
             {(stage === "linking" || stage === "preparing" || stage === "connecting") && (
-              <div className="space-y-3">
-                <Skeleton className="h-12 w-full rounded-xl bg-white/[0.05]" />
-                <div className="flex items-center justify-center gap-2 text-sm text-[var(--kz-ash)]">
-                  <PeerSpin size={13} /> {heading}…
-                </div>
+              <div role="status" className="flex items-center justify-center gap-3 py-5 text-sm text-[var(--kz-ash)]">
+                <PeerSpin size={18} />
+                {stage === "linking" ? "Checking room availability…"
+                  : stage === "preparing" ? "Waiting for a save location…"
+                  : "Waiting for the first file…"}
               </div>
             )}
             {(stage === "offer" || stage === "unlocking") && offer && (
               <RoomOfferPanel key={offer.code + String(offer.locked)} offer={offer} session={session} view={view} />
             )}
             {(stage === "receiving" || stage === "confirming") && <ProgressPanel view={view} />}
-            {(active || stage === "unlocking" || stage === "linking") && (
-              <button onClick={session.cancel} data-testid="box-cancel"
-                className="kz-ghost-btn flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--kz-hairline)] text-sm">
-                <X className="h-4 w-4" /> Cancel
-              </button>
-            )}
             {ended && (
-              <div className="space-y-4">
+              <div className="space-y-5">
                 {stage !== "cancelled" && (
-                  <div className="kz-inset flex items-start gap-3 p-4 text-sm leading-relaxed" role="alert">
-                    <TriangleAlert className="h-5 w-5 shrink-0 text-[var(--kz-coral)]" />
+                  <div className="flex items-start gap-3 text-[15px] leading-relaxed text-[var(--kz-ash)]" role="alert">
+                    <TriangleAlert className="mt-0.5 size-5 shrink-0 text-[var(--kz-coral)]" aria-hidden />
                     <p className="min-w-0 break-words">
                       {stage === "not-found" ? "This room is closed or expired. Ask the sender for a new link." : view.error}
                     </p>
@@ -120,18 +115,37 @@ export function Receiver({ code }: { code: string }) {
                 )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   <button onClick={session.probe}
-                    className="kz-neutral-btn flex h-12 cursor-pointer items-center justify-center gap-2 text-sm">
-                    <RotateCcw className="h-4 w-4" /> Check again
+                    className="kz-neutral-btn flex h-12 cursor-pointer items-center justify-center gap-2 text-[15px]">
+                    <RotateCcw className="size-4" aria-hidden /> Check again
                   </button>
                   <button onClick={() => switchTo("box")}
-                    className="kz-ghost-btn flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--kz-hairline)] text-sm">
-                    Open Box <ArrowRight className="h-4 w-4" />
+                    className="kz-ghost-btn flex h-12 cursor-pointer items-center justify-center gap-2 border border-[var(--kz-hairline)] text-[15px]">
+                    Open Box <ArrowRight className="size-4" aria-hidden />
                   </button>
                 </div>
               </div>
             )}
             {(stage === "done" || ended) && view.received.length > 0 && (
               <ReceivedFiles view={view} code={code.toUpperCase()} release={session.probe} />
+            )}
+            {(active || stage === "done" || view.traffic) && (
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 empty:hidden">
+                <TransportBadge mode={view.transport} traffic={view.traffic} />
+                {stage === "receiving" && view.elapsed > 0 && (
+                  <span className="flex items-center gap-1.5 text-[13px] tabular-nums text-[var(--kz-ash)]">
+                    <Timer className="size-4" aria-hidden /> {fmtDuration(view.elapsed)} elapsed
+                  </span>
+                )}
+              </div>
+            )}
+            {(active || stage === "unlocking" || stage === "linking") && (
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[var(--kz-hairline)] pt-3">
+                <span className="text-[13px] text-[var(--kz-ash)]">Keep this tab open.</span>
+                <button onClick={session.cancel} data-testid="box-cancel"
+                  className="kz-ghost-btn flex h-11 cursor-pointer items-center justify-center gap-1.5 px-3 text-sm font-medium">
+                  <X className="size-4" aria-hidden /> Cancel
+                </button>
+              </div>
             )}
           </div>
         </div>

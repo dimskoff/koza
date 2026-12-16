@@ -78,7 +78,7 @@ function Player({ src, autoPlay }: { src: string; autoPlay: boolean }) {
     return (
       <div className="flex h-48 w-full max-w-md flex-col items-center justify-center rounded-xl border border-white/10 bg-black/60 px-6 text-center">
         <p className="text-[14px] font-medium text-white/90">This video can&apos;t play in the browser</p>
-        <p className="kz-mono mt-1 text-[11px] text-white/75">download it to watch it in your player</p>
+        <p className="mt-1 text-[13px] text-white/75">Download it to watch it in your player.</p>
       </div>
     );
   }
@@ -215,19 +215,19 @@ function Player({ src, autoPlay }: { src: string; autoPlay: boolean }) {
           <button
             type="button"
             onClick={toggle}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
             aria-label={playing ? "Pause" : "Play"}
           >
             {playing ? <Pause className="h-4 w-4" fill="currentColor" /> : <Play className="h-4 w-4" fill="currentColor" />}
           </button>
-          <span className="kz-mono px-1 text-[11.5px] tabular-nums text-white/80">
+          <span className="min-w-0 text-xs tabular-nums text-white/80 sm:px-1 sm:text-[13px]">
             {fmtTime(time)} / {fmtTime(duration)}
           </span>
           <span className="flex-1" />
           <button
             type="button"
             onClick={() => setMuted((m) => !m)}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
             aria-label={muted ? "Unmute" : "Mute"}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -235,7 +235,7 @@ function Player({ src, autoPlay }: { src: string; autoPlay: boolean }) {
           <button
             type="button"
             onClick={fullscreen}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
             aria-label="Fullscreen"
           >
             <Maximize className="h-4 w-4" />
