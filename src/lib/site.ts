@@ -9,6 +9,8 @@
  * Client: the root layout injects the same values into window.__KOZA_SITE__
  *         before hydration, so server and client render identical markup. */
 
+import { localHost, publicOrigins } from "../../server/public-origins";
+
 export interface SiteConfig {
   /** main host, e.g. "koza.click" */
   host: string;
@@ -34,20 +36,6 @@ declare global {
   }
 }
 
-const localHost = (name: string) =>
-  name === "localhost" || name.endsWith(".localhost") || name === "[::1]" || /^127\.(?:\d+\.){2}\d+$/.test(name);
-
-function origin(host: string, override?: string): URL {
-  const configured = override?.trim();
-  const name = new URL(`http://${host.trim()}`).hostname;
-  const url = new URL(configured || `${localHost(name) ? "http" : "https"}://${host.trim()}`);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-    url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Koza public URLs must be HTTP(S) origins without a path, query or credentials");
-  }
-  return url;
-}
-
 const DEFAULT_STUN = [
   "stun:stun.cloudflare.com:3478",
   "stun:stun.l.google.com:19302",
@@ -55,9 +43,10 @@ const DEFAULT_STUN = [
 ];
 
 function fromEnv(): SiteConfig {
-  const base = origin(process.env.KOZA_HOST || "localhost:3000", process.env.KOZA_BASE_URL);
-  const fallbackBox = localHost(base.hostname) ? `box.localhost${base.port ? ":" + base.port : ""}` : `box.${base.host}`;
-  const box = origin(process.env.KOZA_BOX_HOST || fallbackBox, process.env.KOZA_BOX_URL);
+  const { base, box } = publicOrigins({
+    host: process.env.KOZA_HOST, baseUrl: process.env.KOZA_BASE_URL,
+    boxHost: process.env.KOZA_BOX_HOST, boxUrl: process.env.KOZA_BOX_URL,
+  });
   const apiPort = Number(process.env.KOZA_API_PORT || 8787);
   if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("Invalid KOZA_API_PORT");
   const localIceOnly = process.env.KOZA_LOCAL_ICE_ONLY === "1";

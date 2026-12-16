@@ -2,6 +2,7 @@
 "use strict";
 
 const path = require("node:path");
+const { publicOrigins } = require("./public-origins");
 
 // Parse a snapshot per instance. Importing the module must not read secrets
 // or start timers; callers can supply a private environment for each server.
@@ -23,11 +24,12 @@ function readConfig(environment, now = Date.now) {
   const PORT = numEnv("PORT", 8787);
   const DATA_DIR = env("KOZA_DATA_DIR", path.join(__dirname, "data"));
   const ADMIN_KEY = env("KOZA_ADMIN_KEY");
-  const HOST = env("KOZA_HOST", "localhost:3000").toLowerCase();
-  const BOX_HOST = env("KOZA_BOX_HOST", `box.${HOST}`).toLowerCase();
-  const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? "http" : "https";
-  const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
-  const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
+  const { base, box } = publicOrigins({
+    host: env("KOZA_HOST"), baseUrl: env("KOZA_BASE_URL"),
+    boxHost: env("KOZA_BOX_HOST"), boxUrl: env("KOZA_BOX_URL"),
+  });
+  const { host: HOST, origin: FIXED_BASE } = base;
+  const { host: BOX_HOST, origin: BOX_BASE } = box;
   const DEFAULT_TTL = 60 * 60 * 1000;
   const configuredTTL = numEnv("KOZA_ROOM_TTL_MS", DEFAULT_TTL);
   const ROOM_TTL_MS = Number.isSafeInteger(configuredTTL) && configuredTTL > 0 &&
@@ -49,7 +51,7 @@ function readConfig(environment, now = Date.now) {
   const SAFE_BROWSING_KEY = env("KOZA_SAFE_BROWSING_KEY");
 
   const TURN_SECRET = env("KOZA_TURN_SECRET");
-  const TURN_HOST = HOST.split(":")[0];
+  const TURN_HOST = base.hostname;
   const TURN_URLS = list(
     env("KOZA_TURN_URLS", `turn:${TURN_HOST}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp`),
   );

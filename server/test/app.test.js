@@ -115,3 +115,22 @@ test("network lookup is opt-in and invalid TTL values cannot disable expiry", ()
     assert.equal(readConfig({ KOZA_ROOM_TTL_MS: ttl }).ROOM_TTL_MS, 3_600_000);
   }
 });
+
+test("public origin overrides also configure Box, TURN, CORS and destination policy", async (t) => {
+  const config = readConfig({ KOZA_BASE_URL: "https://GO.example.test/" });
+  assert.equal(config.HOST, "go.example.test");
+  assert.equal(config.BOX_HOST, "box.go.example.test");
+  assert.deepEqual([...config.CORS_ORIGINS], ["https://go.example.test", "https://box.go.example.test"]);
+  assert.equal(config.TURN_URLS[0], "turn:go.example.test:3478?transport=udp");
+  assert.equal(readConfig({ KOZA_BOX_HOST: "files.example.test" }).BOX_BASE, "https://files.example.test");
+  assert.equal(readConfig({ KOZA_HOST: "[::1]:4000" }).BOX_BASE, "http://box.localhost:4000");
+  assert.throws(() => readConfig({ KOZA_BOX_URL: "https://files.example.test/path" }), /origins/);
+  const app = fixture(t)("overridden", Date.now, {
+    KOZA_BASE_URL: "https://go.example.test", KOZA_BOX_URL: "https://files.example.test:8443",
+  });
+  for (const url of ["https://go.example.test/foo", "https://files.example.test:8443/bar"]) {
+    const result = await request(app, "shorten", { url });
+    assert.equal(result.status, 422);
+    assert.match(result.data.error, /this service/);
+  }
+});

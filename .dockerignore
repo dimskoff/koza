@@ -3,6 +3,7 @@
 node_modules
 server/*
 !server/contract.json
+!server/public-origins.js
 infra
 scripts/*
 !scripts/prepare-standalone.mjs

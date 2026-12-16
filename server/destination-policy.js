@@ -69,7 +69,7 @@ function createDestinationPolicy({
   blocklistFile, configured = [], hosts = [], key, version,
   readFile = fs.readFile, fetchImpl = fetch, refreshMs = 30_000, lookupMs = 3000, now = Date.now,
 }) {
-  const own = hosts.map((h) => h.split(":")[0]);
+  const own = hosts.map((h) => new URL("http://" + h).hostname.replace(/\.$/, ""));
   let domains = null;
   let updatedAt = null;
   let stale = false;
