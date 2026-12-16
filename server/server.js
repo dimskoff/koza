@@ -17,8 +17,8 @@ async function boot() {
       if (!clean) process.exitCode = 1;
     }, fail);
   };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
   await app.listen();
 }
 

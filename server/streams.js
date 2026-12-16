@@ -43,6 +43,15 @@ function createStreamRelay({
   telemetry, onForward, waitMs = STREAM_WAIT_MS,
 }) {
   const byRoom = new Map();
+  let drainPromise;
+  let idle;
+
+  function finishDrain() {
+    if (idle && !telemetry.activeStreams) {
+      idle();
+      idle = undefined;
+    }
+  }
 
   function release(slot) {
     if (slot.closed) return false;
@@ -54,6 +63,7 @@ function createStreamRelay({
       slots.delete(slot.index);
       if (!slots.size) byRoom.delete(slot.code);
     }
+    finishDrain();
     return true;
   }
 
@@ -78,6 +88,20 @@ function createStreamRelay({
   function closeRoom(code, reason) {
     const slots = byRoom.get(code);
     if (slots) for (const slot of slots.values()) cancel(slot, 410, reason);
+  }
+
+  function beginDrain() {
+    if (drainPromise) return drainPromise;
+    drainPromise = new Promise((resolve) => {
+      idle = resolve;
+      for (const slots of byRoom.values()) {
+        for (const slot of slots.values()) {
+          if (!slot.bridge) cancel(slot, 503, "service draining");
+        }
+      }
+      finishDrain();
+    });
+    return drainPromise;
   }
 
   function bridge(slot, room, meta) {
@@ -118,6 +142,7 @@ function createStreamRelay({
 
   async function handle(req, res, code, index) {
     const error = (status, message) => sendJson(res, req, status, { error: message });
+    if (drainPromise) return error(503, "service draining");
     const room = getLiveRoom(code);
     if (!room) return error(404, "no such room");
     if (room.transport === "direct-only") return error(409, "relay disabled for this room");
@@ -141,6 +166,7 @@ function createStreamRelay({
     } else return error(405, "method not allowed");
 
     if (res.destroyed || req.socket?.destroyed) return;
+    if (drainPromise) return error(503, "service draining");
     if (getLiveRoom(code) !== room) return error(404, "room no longer active");
 
     const slots = byRoom.get(code) || new Map();
@@ -170,7 +196,7 @@ function createStreamRelay({
     slot.timer = setTimeout(() => cancel(slot, 408, "stream pairing timeout"), waitMs).unref();
   }
 
-  return { handle, closeRoom };
+  return { handle, closeRoom, beginDrain };
 }
 
 module.exports = { createStreamRelay, exactLength };

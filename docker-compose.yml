@@ -30,6 +30,7 @@ services:
   api:
     build: ./server
     restart: unless-stopped
+    stop_grace_period: 35s
     environment:
       <<: *koza-env
       KOZA_ADMIN_KEY: ${KOZA_ADMIN_KEY:-}
@@ -40,6 +41,7 @@ services:
       KOZA_PROXYCHECK_KEY: ${KOZA_PROXYCHECK_KEY:-}
       KOZA_GEO_LOOKUP: ${KOZA_GEO_LOOKUP:-0}
       KOZA_ROOM_TTL_MS: ${KOZA_ROOM_TTL_MS:-3600000}
+      KOZA_DRAIN_MS: ${KOZA_DRAIN_MS:-5000}
       KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
       KOZA_TURN_URLS: ${KOZA_TURN_URLS:-}
     volumes:

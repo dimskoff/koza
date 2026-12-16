@@ -58,6 +58,7 @@ services:
     build:
       context: ../server
     restart: unless-stopped
+    stop_grace_period: 35s
     networks:
       dokploy-network:
         aliases: [koza-api]
@@ -72,6 +73,7 @@ services:
       KOZA_PROXYCHECK_KEY: ${KOZA_PROXYCHECK_KEY:-}
       KOZA_GEO_LOOKUP: ${KOZA_GEO_LOOKUP:-0}
       KOZA_ROOM_TTL_MS: ${KOZA_ROOM_TTL_MS:-3600000}
+      KOZA_DRAIN_MS: ${KOZA_DRAIN_MS:-5000}
       KOZA_TURN_SECRET: ${KOZA_TURN_SECRET:-}
       KOZA_TURN_URLS: ${KOZA_TURN_URLS:-}
     volumes:
