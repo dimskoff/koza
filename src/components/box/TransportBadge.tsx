@@ -2,29 +2,49 @@
 "use client";
 
 import { Radio, Server } from "lucide-react";
-import type { TransportMode } from "./webrtc";
+import { prettySize } from "./lib";
+import { modeForBytes, type TrafficStats, type TransportMode } from "./transport-policy";
 
-/* Tells the user honestly which path their bytes take:
-   direct  = WebRTC browser ↔ browser (DTLS), server not in the data path
-   relay   = through the koza server over TLS (RAM only, never disk) */
-export function TransportBadge({ mode }: { mode: TransportMode | null }) {
-  if (!mode || mode === "connecting") return null;
-  const direct = mode === "p2p-udp";
+const labels = {
+  "p2p-udp": "direct", "turbo-wss": "WS relay", turn: "TURN relay",
+  unverified: "WebRTC (unverified)", mixed: "mixed",
+};
+
+function routeBreakdown(bytes: TrafficStats, exact = false): string {
+  const size = (n: number) => exact ? n + " B" : prettySize(n);
+  return [
+    bytes.direct && "direct " + size(bytes.direct),
+    bytes.turn && "TURN " + size(bytes.turn),
+    bytes.ws && "WS " + size(bytes.ws),
+    bytes.unknown && "unverified " + size(bytes.unknown),
+  ].filter(Boolean).join(" · ");
+}
+
+export function TransportBadge({ mode, traffic }: {
+  mode: TransportMode | null;
+  traffic?: TrafficStats | null;
+}) {
+  const route = traffic ? modeForBytes(traffic) : mode;
+  if (!route || route === "connecting") return null;
+  const direct = route === "p2p-udp";
   return (
     <span
-      className="kz-mono flex items-center gap-1.5 text-[11px] text-[var(--kz-smoke)]"
-      title={
-        direct
-          ? "Direct browser-to-browser connection (WebRTC, DTLS-encrypted). The server is not in the data path."
-          : "Relayed through the server over TLS — in memory only, never written to disk."
-      }
+      className="kz-mono inline-flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--kz-smoke)]"
+      data-testid="transport-badge"
+      data-transport={route}
+      data-direct={traffic?.direct}
+      data-ws={traffic?.ws}
+      data-turn={traffic?.turn}
+      data-unknown={traffic?.unknown}
+      title={traffic ? "Payload, including retries: " + routeBreakdown(traffic, true) : labels[route]}
     >
       {direct ? (
-        <Radio className="h-3.5 w-3.5 text-emerald-400" />
+        <Radio aria-hidden className="h-3.5 w-3.5 text-emerald-400" />
       ) : (
-        <Server className="h-3.5 w-3.5 text-amber-400" />
+        <Server aria-hidden className="h-3.5 w-3.5 text-amber-400" />
       )}
-      {direct ? "direct" : "relay"}
+      <span>{labels[route]}</span>
+      {traffic && route === "mixed" && <span>{routeBreakdown(traffic)}</span>}
     </span>
   );
 }
