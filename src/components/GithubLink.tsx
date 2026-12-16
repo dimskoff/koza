@@ -70,7 +70,7 @@ export function GithubLink({ label = "github" }: { label?: string }) {
       href={getSite().repoUrl}
       target="_blank"
       rel="noreferrer"
-      className="kz-ghost-btn flex min-h-10 items-center gap-1.5 px-2.5"
+      className="kz-ghost-btn flex min-h-11 items-center gap-1.5 px-2"
     >
       <GithubMark />
       {label}

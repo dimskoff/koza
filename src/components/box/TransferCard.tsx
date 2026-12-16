@@ -3,7 +3,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight, Check, Copy, Eye, EyeOff, KeyRound, Link2, Plus, QrCode, Radio,
+  ArrowRight, Check, Copy, Eye, EyeOff, KeyRound, Plus, QrCode, Radio,
   RotateCcw, Timer, X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -461,67 +461,58 @@ export function TransferCard({ receiveForm }: { receiveForm: ReactNode }) {
         {collecting && empty && receiveForm}
 
         {live && offer && (
-          <div className="p-4 sm:px-6 sm:py-5">
-            <div className="flex flex-wrap items-center justify-between gap-x-3">
-              <div className="flex items-center gap-1">
-                <span className="hidden text-sm text-[var(--kz-ash)] min-[360px]:inline">
-                  <span className="sm:hidden">Code</span>
-                  <span className="hidden sm:inline">Room code</span>
-                </span>
-                <button onClick={() => void copyInvite("code")} type="button"
-                  className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-white/5"
-                  aria-label={`Copy room code ${code}`}>
-                  <span className="kz-mono select-all text-lg font-semibold tracking-widest" data-testid="box-code">{code}</span>
-                  {copied === "code"
-                    ? <Check className="size-4 text-emerald-400" aria-hidden />
-                    : <Copy className="size-4 text-[var(--kz-smoke)]" aria-hidden />}
-                </button>
-              </div>
-              <span className="flex items-center gap-1.5 text-sm text-[var(--kz-ash)] tabular-nums">
-                <Timer className="size-4" aria-hidden />
-                <time dateTime={new Date(offer.expiresAt).toISOString()} title={new Date(offer.expiresAt).toLocaleString()}>
-                  {fmtEta(remaining)} left
-                </time>
-              </span>
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button type="button" onClick={() => void copyInvite("link")}
-                className="kz-inset flex h-12 w-full min-w-0 cursor-pointer items-center gap-2 px-3 text-left text-[15px] sm:flex-1"
-                title={invite} aria-label={`Copy ${invite}`}>
-                <Link2 aria-hidden className="size-[18px] shrink-0 text-[var(--kz-smoke)]" />
-                <span className="flex min-w-0">
-                  <span className="truncate">{invite.replace(/^https?:\/\//, "").slice(0, -code.length)}</span>
-                  <span className="shrink-0 font-semibold text-[var(--kz-coral)]">{code}</span>
-                </span>
-              </button>
-              <button type="button" onClick={() => void copyInvite("link")}
-                className="kz-cta flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 px-4 text-sm sm:min-w-32 sm:flex-none">
-                {copied === "link" ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
-                {copied === "link" ? "Copied" : "Copy link"}
-              </button>
+          <div className="p-3 sm:p-4">
+            <div className="kz-inset flex min-h-12 items-center gap-1 p-1">
+              <p className="flex min-w-0 flex-1 items-baseline pl-2 text-[13px] min-[375px]:text-sm sm:pl-3 sm:text-[15px]" title={invite}>
+                <span className="truncate">{invite.replace(/^https?:\/\//, "").slice(0, -(code.length + "/r/".length))}</span>
+                <span className="shrink-0">/r/</span>
+                <span className="kz-mono shrink-0 font-semibold text-[var(--kz-coral)]" data-testid="box-code">{code}</span>
+              </p>
               <button type="button" onClick={() => setQrOpen(true)}
-                className="kz-ghost-btn grid size-12 shrink-0 cursor-pointer place-items-center border border-[var(--kz-hairline-strong)]"
-                aria-label="Show QR code" title="QR code">
-                <QrCode className="size-5" aria-hidden />
+                className="kz-ghost-btn grid size-11 shrink-0 cursor-pointer place-items-center"
+                aria-label="Show QR code" aria-haspopup="dialog" title="QR code">
+                <QrCode className="size-[18px]" aria-hidden />
+              </button>
+              <button type="button" onClick={() => void copyInvite("link")}
+                className="kz-cta flex size-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 text-sm min-[375px]:w-20"
+                aria-label="Copy link" title="Copy link">
+                {copied === "link" ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
+                <span className="hidden min-[375px]:inline">{copied === "link" ? "Copied" : "Copy"}</span>
               </button>
               <span role="status" className="sr-only">
                 {copied === "code" ? "Room code copied" : copied === "link" ? "Link copied" : ""}
               </span>
             </div>
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <p className="text-[13px] leading-5 text-[var(--kz-ash)]">
-                {offer.directOnly ? "Direct only" : "Relay allowed"}
-                {offer.protected && " · Password required"}
-                <span className="block sm:inline">
-                  <span className="hidden sm:inline"> · </span>
-                  Expires {new Date(offer.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+
+            <div className="mt-1 flex min-h-11 items-center gap-x-2">
+              <button onClick={() => void copyInvite("code")} type="button"
+                className="kz-ghost-btn inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 px-2 text-[13px] font-medium"
+                aria-label={`Copy room code ${code}`} title="Copy room code">
+                {copied === "code"
+                  ? <Check className="size-3.5 text-emerald-400" aria-hidden />
+                  : <Copy className="size-3.5" aria-hidden />}
+                Code
+              </button>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] leading-[18px] text-[var(--kz-ash)]">
+                <time dateTime={new Date(offer.expiresAt).toISOString()} title={new Date(offer.expiresAt).toLocaleString()}
+                  className="whitespace-nowrap tabular-nums">
+                  {fmtEta(remaining)} left
+                </time>
+                <span className="whitespace-nowrap sm:before:mr-2 sm:before:content-['·']">
+                  {offer.directOnly ? "Direct only" : "Relay allowed"}
                 </span>
-              </p>
+                {offer.protected && (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap" title="Password required">
+                    <KeyRound className="size-3.5" aria-hidden />
+                    <span className="sr-only sm:not-sr-only">Password required</span>
+                  </span>
+                )}
+              </div>
               {fingerprint && <FingerprintHover fingerprint={fingerprint} />}
             </div>
 
             {view.lobby !== "ready" && (
-              <div className="mt-4 text-sm text-[var(--kz-ash)]" role="status">
+              <div className="mt-1 border-t border-[var(--kz-hairline)] px-1 py-2 text-sm text-[var(--kz-ash)]" role="status">
                 {view.lobby === "offline" ? (
                   <>
                     <p>{view.reason || "The lobby is offline."} Existing transfers may continue.</p>
@@ -533,29 +524,27 @@ export function TransferCard({ receiveForm }: { receiveForm: ReactNode }) {
               </div>
             )}
 
-            <div className="mt-3 border-y border-[var(--kz-hairline)]">
-              {rows.length ? (
-                <ReceiversList rows={rows} total={totalBytes} />
-              ) : view.lobby === "ready" && (
-                <div role="status" className="flex items-center gap-3 pt-5 text-[15px] font-medium">
-                  <PeerSpin size={18} />
-                  Looking for peers
+            <div className="mt-1 border-t border-[var(--kz-hairline)]">
+              {rows.length > 0 && <ReceiversList rows={rows} total={totalBytes} />}
+              {view.lobby === "ready" && !rows.length ? (
+                <div role="status" className="flex items-start gap-1.5 px-1 pt-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+                  <span className="mt-0.5 shrink-0"><PeerSpin size={14} /></span>
+                  <p>
+                    <span className="font-medium text-[var(--kz-mist)]">Looking for peers</span>
+                    {" · "}Keep this tab open.
+                  </p>
                 </div>
-              )}
-              <p className={`pb-5 text-sm text-[var(--kz-ash)] ${rows.length ? "" : view.lobby === "ready" ? "mt-1 pl-[30px]" : "pt-4"}`}>
-                Keep this tab open while sharing.
-              </p>
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2">
-              <p className="py-2 text-sm text-[var(--kz-ash)]">
-                {fileSummary}
-                {rows.length > 0 && ` · ${deliveredCount} verified${activeCount ? ` · ${activeCount} active` : ""}`}
-              </p>
-              <button type="button" onClick={() => void closeLine(false)} data-testid="box-close"
-                className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm font-medium text-[var(--kz-ash)] hover:bg-white/5 hover:text-[var(--kz-coral)]">
-                <X className="size-4" aria-hidden /> Close line
-              </button>
+              ) : <p className="px-1 pt-2 text-[13px] text-[var(--kz-ash)]">Keep this tab open.</p>}
+              <div className="flex min-h-11 items-center justify-between gap-2 px-1">
+                <p className="min-w-0 text-[13px] leading-5 text-[var(--kz-ash)]">
+                  {fileSummary}
+                  {rows.length > 0 && ` · ${deliveredCount} verified${activeCount ? ` · ${activeCount} active` : ""}`}
+                </p>
+                <button type="button" onClick={() => void closeLine(false)} data-testid="box-close"
+                  className="flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-[var(--kz-coral)] hover:bg-white/5">
+                  <X className="size-4" aria-hidden /> Close line
+                </button>
+              </div>
             </div>
             {deliveredCount > 0 && !anyActive && (
               <button type="button" onClick={() => void closeLine(true)}

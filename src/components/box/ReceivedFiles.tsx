@@ -69,7 +69,7 @@ export function ReceivedFiles({ view, code, release }: {
       </div>
       <p className="text-sm leading-relaxed text-[var(--kz-ash)]">
         {files.every((file) => file.saved) ? "Saved to the chosen destination."
-          : view.downloadRequested ? "Download requested. Check your browser’s downloads or save the file below."
+          : files.length === 1 ? "Save the file before leaving this page."
           : "Save the files you want to keep before leaving this page."}
       </p>
       {media.length > 0 && <PhotoGallery items={media} onDownload={(file) => saveBlob(file.blob, file.name)} />}
@@ -83,9 +83,9 @@ export function ReceivedFiles({ view, code, release }: {
                 <p className="kz-mono mt-0.5 text-[13px] text-[var(--kz-ash)]">{prettySize(file.size)}</p>
               </div>
               <button type="button" onClick={() => saveBlob(file.blob, file.name)} data-testid="box-save"
-                className="kz-ghost-btn flex size-11 shrink-0 cursor-pointer items-center justify-center gap-2 text-sm font-medium sm:w-auto sm:px-3"
-                aria-label={`Save ${file.name}`}>
-                <Download className="size-[18px]" aria-hidden /> <span className="hidden sm:inline">Save</span>
+                className={`${files.length === 1 && !file.saved ? "kz-cta" : "kz-ghost-btn"} flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 px-3 text-sm font-medium`}
+                aria-label={`Save ${file.saved ? "a copy of " : ""}${file.name}`}>
+                <Download className="size-[18px]" aria-hidden /> {file.saved ? "Save a copy" : "Save"}
               </button>
             </div>
             <details className="group mt-1 text-[13px] text-[var(--kz-ash)]">
@@ -101,7 +101,7 @@ export function ReceivedFiles({ view, code, release }: {
       {canZip(files) && (
         progress === null ? (
           <button onClick={archive} data-testid="box-zip"
-            className="kz-cta flex h-12 w-full cursor-pointer items-center justify-center gap-2 text-[15px]">
+            className={`${files.length > 1 ? "kz-cta h-12" : "kz-ghost-btn h-11"} flex w-full cursor-pointer items-center justify-center gap-2 text-[15px]`}>
             <FileArchive className="h-4 w-4" /> Download ZIP
           </button>
         ) : (

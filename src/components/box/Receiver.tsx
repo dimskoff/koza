@@ -79,7 +79,7 @@ export function Receiver({ code }: { code: string }) {
           {heading.slice(0, split)}{" "}
           <span>{heading.slice(split + 1)}.</span>
         </h1>
-        <div className="kz-edge mt-8 w-full max-w-2xl">
+        <div className="kz-edge kz-container mt-8 w-full">
           <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-3 border-b border-[var(--kz-hairline)] px-4 py-1.5 sm:px-6">
             <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--kz-ash)]">
               <Hash className="size-4 shrink-0 text-[var(--kz-smoke)]" aria-hidden />

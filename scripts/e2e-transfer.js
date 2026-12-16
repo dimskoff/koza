@@ -151,9 +151,11 @@ async function main() {
     let bytes = 0;
     let relayed = 0;
     let downloads = 0;
+    receiver.on("download", () => downloads++);
+    assert.equal(await receiver.getByLabel("How to receive", { exact: true }).count(), 0);
+    assert.equal(await receiver.getByTestId("box-save").count(), 0, "The incoming file is not verified yet");
     const directStopped = framing === "direct-stop";
     if (directStopped) {
-      receiver.on("download", () => downloads++);
       await receiver.getByTestId("box-receive").click();
       await receiver.getByRole("heading", { name: "Transfer interrupted." }).waitFor();
       const reason = receiver.getByRole("alert").filter({ hasText: /direct path is unavailable|disconnected before/ });
@@ -163,9 +165,12 @@ async function main() {
       assert.equal(await sender.evaluate(() => globalThis.__kozaFraming.fragments), 242);
       assert.equal(sent + received + (await stats()).payload - before.payload, 0, "Direct-only rooms must not relay after a real channel outage");
     } else {
+      await receiver.getByTestId("box-receive").click();
+      await receiver.getByTestId("box-verified").first().waitFor({ timeout: 60_000 });
+      assert.equal(downloads, 0, "Receiving a single file must not start a browser download");
       const [download] = await Promise.all([
-        receiver.waitForEvent("download", { timeout: 60_000 }),
-        receiver.getByTestId("box-receive").click(),
+        receiver.waitForEvent("download"),
+        receiver.getByRole("button", { name: "Save " + filename, exact: true }).click(),
       ]);
       assert.equal(download.suggestedFilename(), filename);
       const hash = createHash("sha256");
@@ -175,7 +180,6 @@ async function main() {
       }
       assert.equal(bytes, payload.length);
       assert.equal(hash.digest("hex"), digest);
-      await receiver.getByTestId("box-verified").first().waitFor();
       const badge = receiver.getByTestId("transport-badge").first();
       await badge.waitFor();
       const traffic = await badge.evaluate(({ dataset: d }) => ({
@@ -202,9 +206,9 @@ async function main() {
     assert.equal((await stats()).sockets, before.sockets);
     assert.deepEqual(errors, []);
     assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
-    assert.equal(downloads, 0);
+    assert.equal(downloads, directStopped ? 0 : 1, "Only the explicit Save action may download a file");
     if (directStopped) console.log("Browser PASS:", engine, "direct channel interrupted after 242 fragments, no download and zero relay bytes");
-    else console.log("Browser PASS:", engine, mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
+    else console.log("Browser PASS:", engine, mode, bytes, "bytes, SHA-256 verified before explicit Save, relay payload:", relayed, "bytes, room and sockets closed");
   } finally {
     await browser.close();
     if (token && code) {

@@ -22,9 +22,9 @@ export function KozaSite() {
       {isSubPage(target) ? (
         <GhostMain page={target} />
       ) : (
-        <main className="kz-main">
+        <main className={`kz-main ${leavingForBox ? "kz-main--box" : "kz-main--links"}`}>
           <Headline product={leavingForBox ? "box" : "url"} />
-          <div className="mt-8 w-full max-w-2xl">
+          <div className="kz-container mt-8">
             {leavingForBox ? (
               <TransferSkeleton />
             ) : (

@@ -96,11 +96,11 @@ async function main() {
     await receiver.goto(box + "/r/" + created.room.code, { waitUntil: "domcontentloaded" });
 
     async function receive(mode) {
-      await receiver.getByTestId("box-storage").selectOption("disk");
+      await receiver.getByTestId("box-receive").waitFor();
       await receiver.evaluate((mode) => {
         Object.assign(globalThis.__diskTest, { mode, bytes: 0, paused: false, failure: "" });
       }, mode);
-      await receiver.getByTestId("box-receive").click();
+      await receiver.getByTestId("box-save-disk").click();
     }
     async function unchanged(aborts) {
       await receiver.waitForFunction((n) => globalThis.__diskTest.aborted === n, aborts);

@@ -141,9 +141,10 @@ export function migrateHistory(): void {
   if (!temporary && !invalidRows && cachedJson === null && links.length) persist(links);
 }
 
-export function saveLink(link: KozaLink, rememberProtected = false): boolean {
+export function saveLink(link: KozaLink): boolean {
   const existing = getLinksSnapshot().filter((l) => l.slug !== link.slug);
-  const saved = (link.locked || link.rules) && !rememberProtected ? { ...link, url: "" } : link;
+  // A gated result can show the destination in this tab, but history only keeps its metadata.
+  const saved = link.locked || link.rules ? { ...link, url: "" } : link;
   return persist([saved, ...existing].slice(0, MAX_LINKS));
 }
 

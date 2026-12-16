@@ -183,6 +183,9 @@ async function main() {
     // Aborting a pending intercepted request during navigation can surface
     // as a spurious WebKit access-control error rather than an AbortError.
     await page.getByRole("region", { name: "Your links, local to this browser" }).getByText(/0 clicks/).waitFor();
+    const saved = await page.evaluate((slug) => JSON.parse(globalThis.localStorage.getItem("koza_links_v2"))
+      .find((row) => row.slug === slug), link.slug);
+    assert.ok(saved?.rules && saved.url === "", "Rule-based history keeps metadata, not the destination");
     for (const [query, expected] of [["src=tg", targets[0]], ["src=привет", targets[1]],
       ["src=001", targets[2]], ["src=1", targets[3]], ["src", targets[3]], ["src=", targets[3]],
       ["src=001&src=tg", targets[2]], ["unrelated=1", destination]]) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { BoxReceiver, saveBlob, type TrafficStats, type TransportMode } from "./webrtc";
+import { BoxReceiver, type TrafficStats, type TransportMode } from "./webrtc";
 import { failureMessage, inspectRoom, RoomError, type RoomAccess, type RoomOffer } from "./room-api";
 import { diskSink, type FileSink, type VerifiedFile } from "./transfer-integrity";
 import { SpeedMeter } from "./transfer-metrics";
@@ -19,7 +19,7 @@ function picker(): SavePicker | undefined {
     : (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
 }
 
-export type StorageChoice = "download" | "review" | "disk";
+type StorageChoice = "review" | "disk";
 export type ReceivedFile = VerifiedFile & { index: number };
 
 export interface ReceiverView {
@@ -34,13 +34,12 @@ export interface ReceiverView {
   received: readonly ReceivedFile[];
   speed: number;
   elapsed: number;
-  downloadRequested: boolean;
 }
 
 const initial: ReceiverView = {
   stage: "linking", offer: null, waiting: false, canWrite: false, error: "",
   transport: null, traffic: null, progress: {}, received: [],
-  speed: 0, elapsed: 0, downloadRequested: false,
+  speed: 0, elapsed: 0,
 };
 
 /** Only the current generation can publish an event. A retry or a terminal
@@ -179,7 +178,7 @@ export class ReceiverSession {
           return;
         }
       }
-      this.join(id, access, choice, directOnly, sink);
+      this.join(id, access, directOnly, sink);
     } catch (error) {
       if (id !== this.generation) return;
       if (sink && !this.engine) void sink.abort().catch(() => { /* already closed */ });
@@ -192,7 +191,7 @@ export class ReceiverSession {
     }
   };
 
-  private join(id: number, access: RoomAccess, choice: StorageChoice, directOnly: boolean, sink?: FileSink): void {
+  private join(id: number, access: RoomAccess, directOnly: boolean, sink?: FileSink): void {
     const offer = access.room;
     const meter = new SpeedMeter();
     const progress: Record<number, number> = {};
@@ -246,14 +245,7 @@ export class ReceiverSession {
           return;
         }
         this.release();
-        let downloadRequested = false;
-        if (choice === "download" && files.length === 1) {
-          try {
-            saveBlob(files[0].blob, files[0].name);
-            downloadRequested = true;
-          } catch { /* the manual Save button remains available */ }
-        }
-        this.update({ stage: "done", speed: 0, elapsed: meter.duration, progress: { ...progress }, downloadRequested });
+        this.update({ stage: "done", speed: 0, elapsed: meter.duration, progress: { ...progress } });
       },
       onError: (reason) => fail(reason),
     });

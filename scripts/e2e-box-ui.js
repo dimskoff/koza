@@ -206,11 +206,15 @@ async function main() {
     });
 
     const fast = await newPage("fast receiver");
+    let downloads = 0;
     for (const receiver of [slow, fast]) {
+      receiver.on("download", () => downloads++);
       await receiver.goto(base + "/r/" + room.code);
       const offer = receiver.getByRole("list", { name: "Incoming files" });
       await offer.waitFor();
       assert.deepEqual(await names(offer), originals.map((file) => file.name));
+      assert.equal(await receiver.getByLabel("How to receive", { exact: true }).count(), 0);
+      assert.equal(await receiver.getByTestId("box-save-disk").count(), 0, "A single-file picker cannot receive a batch");
       await receiver.getByTestId("box-receive").click();
       if (receiver === slow) await Promise.race([
         heldPayload.promise, delay(8_000, undefined, { ref: false }).then(() => assert.fail("Slow receiver never reached the relay")),
@@ -219,6 +223,7 @@ async function main() {
     await fast.getByTestId("box-verified").waitFor();
     await sender.getByText(/1 verified · 1 active/).waitFor();
     assert.equal(await slow.getByTestId("box-verified").count(), 0);
+    assert.equal(await slow.getByTestId("box-save").count(), 0);
     assert.equal(await sender.getByRole("button", { name: "New transfer" }).count(), 0,
       "A second receiver must not be stopped after the first succeeds");
     let navWarning = "";
@@ -234,12 +239,22 @@ async function main() {
     await slow.getByTestId("box-verified").waitFor();
     await sender.getByText(/2 verified/).waitFor();
     await sender.getByRole("button", { name: "New transfer" }).waitFor();
+    assert.equal(downloads, 0, "Receiving multiple files must not start a browser download");
+    for (const file of originals) {
+      const [individual] = await Promise.all([
+        fast.waitForEvent("download"),
+        fast.getByRole("button", { name: "Save " + file.name, exact: true }).click(),
+      ]);
+      assert.equal(individual.suggestedFilename(), file.name);
+      assert.deepEqual(await readFile(await individual.path()), file.buffer);
+    }
     const [download] = await Promise.all([
       fast.waitForEvent("download"), fast.getByTestId("box-zip").click(),
     ]);
     assert.equal(download.suggestedFilename(), "koza-" + room.code + ".zip");
     assert.deepEqual(zipFiles(await readFile(await download.path())),
       originals.map(({ name, buffer }) => ({ name, buffer })));
+    assert.equal(downloads, originals.length + 1, "Only explicit Save and ZIP clicks may start downloads");
 
     let deletes = 0;
     await sender.route((url) => url.pathname === path, async (route) => {
@@ -319,7 +334,7 @@ async function main() {
     assert.equal(await sockets(), initialSockets);
     assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
     assert.deepEqual(errors, []);
-    console.log("Box UI PASS:", name, "input/drop limits; one manifest/ZIP; two receivers; navigation guard; closure retries; pending exit");
+    console.log("Box UI PASS:", name, "input/drop limits; one manifest; two receivers; verified files and ZIP saved manually; navigation guard; closure retries; pending exit");
   } finally {
     releasePost.resolve();
     releaseDeparturePost.resolve();

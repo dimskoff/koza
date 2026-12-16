@@ -68,6 +68,9 @@ async function main() {
     assert.equal(open.password, false);
     assert.equal(a.submissions[0].requirePassword, false);
     assert.equal(a.submissions[0].password, undefined);
+    const savedOpen = await a.page.evaluate((slug) => JSON.parse(globalThis.localStorage.getItem("koza_links_v2"))
+      .find((row) => row.slug === slug), open.slug);
+    assert.equal(savedOpen?.url, open.url, "Public history still keeps the destination");
 
     const b = await profile();
     await b.destination.fill(target);

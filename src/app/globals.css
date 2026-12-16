@@ -49,6 +49,7 @@
   --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --font-inter: var(--font-geist-sans);
   --radius: 0.625rem;
+  --kz-content-width: 36rem;
   --kz-bg: #0a0a0b;
   --kz-elev: #141416;
   --kz-obsidian: #1b1b1f;
@@ -184,23 +185,41 @@
     0 12px 28px -12px rgba(0, 0, 0, 0.7);
 }
 
-/* Keep the entry point within easy reach, even when the form's contents
-   change height. On short screens and mobile, let the document scroll. */
+/* Share a single column across navigation, workflow cards, history and footer. */
+.kz-container {
+  width: 100%;
+  max-width: var(--kz-content-width);
+}
+
+.kz-nav {
+  border: 1px solid var(--kz-hairline);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 2%);
+}
+
+/* Place the entry points where they were in the compact layout, independent
+   of how many links the browser restores or how many options are expanded.
+   Keep the content and footer in flow instead of overlaying long history. */
 .kz-main {
   width: 100%;
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: clamp(2rem, calc(18svh - 3.25rem), 10rem) 1rem 3.5rem;
+  padding: clamp(2rem, calc(18svh - 3.25rem), 10rem) 1rem 2rem;
+}
+
+@media (min-width: 640px) and (min-height: 560px) {
+  .kz-main--links { padding-top: clamp(2.5rem, min(calc(50svh - 13.5rem), calc(46vw - 15rem)), 18rem); }
+  .kz-main--box { padding-top: clamp(2.5rem, min(calc(50svh - 19rem), calc(38vw - 12rem)), 14rem); }
 }
 
 .kz-headline {
   color: var(--kz-mist);
-  font-size: clamp(1.875rem, 6vw, 2.875rem);
-  line-height: 1.12;
-  font-weight: 600;
-  letter-spacing: -0.05em;
+  font-size: clamp(1.75rem, 5vw, 2.25rem);
+  line-height: 1.16;
+  font-weight: 560;
+  letter-spacing: -0.035em;
   text-align: center;
   text-wrap: balance;
 }
@@ -218,46 +237,6 @@
 
 @media (max-height: 500px) {
   .kz-main { padding-top: 1rem; padding-bottom: 1rem; }
-}
-
-.kz-switcher {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  padding: 3px;
-  background: rgb(255 255 255 / 3%);
-  border: 1px solid var(--kz-hairline);
-  border-radius: 14px;
-}
-
-.kz-switcher a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 14px;
-  min-height: 36px;
-  color: var(--kz-smoke);
-  font-size: 14px;
-  font-weight: 500;
-  border-radius: 10px;
-  transition: color .16s ease, background .16s ease;
-}
-
-.kz-switcher a:hover { color: var(--kz-mist); }
-
-.kz-switcher a[aria-current] {
-  background: var(--kz-graphite);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%), 0 1px 3px rgb(0 0 0 / 20%);
-  color: var(--kz-mist);
-}
-
-.kz-switcher a[aria-current] svg { color: var(--kz-coral); }
-@media (max-width: 460px) {
-  .kz-switcher a { padding: 0 10px; font-size: 13px; }
-}
-@media (pointer: coarse) {
-  .kz-switcher a { min-height: 44px; }
 }
 
 .kz-edge {
@@ -406,7 +385,6 @@ html[data-arrive] .kz-veil-content {
   :is(.kz-inset, .kz-input-group) > :is(input, textarea, select):focus-visible {
     outline: 2px solid Highlight !important;
   }
-  .kz-switcher a[aria-current] { outline: 1px solid Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {

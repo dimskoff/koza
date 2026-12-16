@@ -3,11 +3,10 @@
 
 import { useState } from "react";
 import { useHydrated } from "@/lib/use-hydrated";
-import { ChevronDown, Clock3, Download, FolderOpen, KeyRound, Lock, RotateCcw, X } from "lucide-react";
+import { Clock3, Download, KeyRound, Lock, RotateCcw, X } from "lucide-react";
 import { boxSwitchClass, FileGlyph, PeerSpin } from "./visuals";
 import { prettySize } from "./lib";
-import { isPreviewable } from "./PhotoGallery";
-import type { ReceiverSession, ReceiverView, StorageChoice } from "./receiver-session";
+import type { ReceiverSession, ReceiverView } from "./receiver-session";
 import type { RoomOffer } from "./room-api";
 
 export function RoomOfferPanel({ session, view, offer }: {
@@ -20,8 +19,7 @@ export function RoomOfferPanel({ session, view, offer }: {
   const [password, setPassword] = useState("");
   const [directOnly, setDirectOnly] = useState(offer.directOnly);
   const single = offer.files.length === 1;
-  const [choice, setChoice] = useState<StorageChoice | null>(null);
-  const selected = choice ?? (single && !isPreviewable(offer.files[0].name) ? "download" : "review");
+  const canSaveToDisk = single && view.canWrite;
   const unlocking = view.stage === "unlocking";
 
   const expires = new Date(offer.expiresAt);
@@ -105,52 +103,38 @@ export function RoomOfferPanel({ session, view, offer }: {
         </form>
       ) : (
         <>
-          <div className="space-y-4 border-t border-[var(--kz-hairline)] pt-5">
-            <div>
-              {single && (
-                <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                  <label htmlFor="box-storage" className="text-[15px] font-medium">How to receive</label>
-                  <div className="relative min-w-0 sm:w-64">
-                    <select id="box-storage" value={selected} onChange={(e) => setChoice(e.target.value as StorageChoice)}
-                      aria-describedby="box-storage-note" data-testid="box-storage"
-                      className="kz-inset block h-11 w-full cursor-pointer appearance-none px-3 pr-9 text-base text-[var(--kz-mist)] [color-scheme:dark] sm:text-sm">
-                      <option value="download">Browser download</option>
-                      <option value="review">Review here, then save</option>
-                      {view.canWrite && <option value="disk">Save directly to disk</option>}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-[var(--kz-ash)]" aria-hidden />
-                  </div>
-                </div>
-              )}
-              <p id="box-storage-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
-                {selected === "disk"
-                  ? "Choose where to save. The file is committed only after its SHA-256 checksum matches."
-                  : <>{!single && "Save individually or as a ZIP after receipt. "}
-                    This tab holds {bytes} until you release {single ? "the file" : "the files"}.
-                    {single && view.canWrite ? " For large files, save directly to disk." : " Large files may exceed browser storage."}</>}
-              </p>
-            </div>
-            <div>
-              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4 text-[15px] font-medium">
-                Direct connections only
-                <input type="checkbox" className={boxSwitchClass} checked={directOnly}
-                  disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
-                  aria-describedby="box-receiver-transport-note"
-                  onChange={(e) => setDirectOnly(e.target.checked)} />
-              </label>
-              <p id="box-receiver-transport-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
-                {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
-                  : directOnly ? "No relay. The transfer stops if a direct connection is unavailable."
-                  : "By receiving, you allow a relay to carry file data if a direct connection is unavailable."}
-              </p>
-            </div>
+          <div className="space-y-1 border-t border-[var(--kz-hairline)] pt-3">
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4 text-[15px] font-medium">
+              Direct connections only
+              <input type="checkbox" className={boxSwitchClass} checked={directOnly}
+                disabled={offer.directOnly || !canDirect} data-testid="box-direct-only"
+                aria-describedby="box-receiver-transport-note"
+                onChange={(e) => setDirectOnly(e.target.checked)} />
+            </label>
+            <p id="box-receiver-transport-note" className="text-[13px] leading-5 text-[var(--kz-ash)]">
+              {hydrated && !canDirect ? "This browser does not support WebRTC. File data can only travel by relay."
+                : directOnly ? "No relay. The transfer stops if a direct connection is unavailable."
+                : "By receiving, you allow a relay to carry file data if a direct connection is unavailable."}
+            </p>
           </div>
-          <button data-testid="box-receive" onClick={() => void session.start(selected, directOnly)}
-            aria-describedby="box-receiver-transport-note box-storage-note"
-            className="kz-cta flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-[15px]">
-            {selected === "disk" ? <FolderOpen className="size-[18px] shrink-0" aria-hidden /> : <Download className="size-[18px] shrink-0" aria-hidden />}
-            {selected === "disk" ? "Choose destination & receive" : single ? "Receive file" : "Receive files"}
-          </button>
+          <div>
+            <button type="button" data-testid="box-receive" onClick={() => void session.start("review", directOnly)}
+              aria-describedby="box-receiver-transport-note box-review-note"
+              className="kz-cta flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-[15px]">
+              <Download className="size-[18px] shrink-0" aria-hidden />
+              {single ? "Receive file" : "Receive files"}
+            </button>
+            <p id="box-review-note" className="mt-2 text-[13px] leading-5 text-[var(--kz-ash)]">
+              Receive here, then save after verification. Large files may exceed browser storage.
+            </p>
+            {canSaveToDisk && (
+              <button type="button" data-testid="box-save-disk" onClick={() => void session.start("disk", directOnly)}
+                aria-describedby="box-receiver-transport-note"
+                className="inline-flex min-h-11 cursor-pointer items-center rounded-md text-[13px] text-[var(--kz-ash)] underline decoration-[var(--kz-smoke)] underline-offset-4 hover:text-[var(--kz-mist)]">
+                Save directly to disk instead
+              </button>
+            )}
+          </div>
         </>
       )}
     </div>

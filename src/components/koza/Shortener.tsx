@@ -44,7 +44,6 @@ export function Shortener() {
   const [slug, setSlug] = useState("");
   const [passwordOn, setPasswordOn] = useState(false);
   const [password, setPassword] = useState("");
-  const [rememberProtected, setRememberProtected] = useState(false);
   const [rules, setRules] = useState<RuleDraft[]>([]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const closeRules = useCallback(() => setRulesOpen(false), []);
@@ -171,8 +170,7 @@ export function Shortener() {
       clicks: data.link.clicks ?? 0,
       createdAt,
     };
-    saveLink(link, rememberProtected);
-    setRememberProtected(false);
+    saveLink(link);
     setPassword("");
     setPasswordOn(false);
     setPasswordError("");
@@ -195,11 +193,10 @@ export function Shortener() {
         description: shortUrlOf(link.slug),
       });
     }
-  }, [phase, destination, slugTrimmed, baseError, hasRulePassword, passwordOn, password, rules, rememberProtected]);
+  }, [phase, destination, slugTrimmed, baseError, hasRulePassword, passwordOn, password, rules]);
 
   const reset = () => {
     setResult(null);
-    setRememberProtected(false);
     setShowPassword(false);
     setPasswordError("");
     setConflict("");
@@ -358,7 +355,7 @@ export function Shortener() {
           </div>
         ) : (
           <>
-            <div className="flex min-w-0 items-center gap-1 rounded-t-[15px] border-b border-[var(--kz-hairline)] bg-white/[0.02] py-1.5 pr-2 pl-4 transition-colors has-[input:focus]:bg-white/[0.045] sm:gap-2">
+            <div className="relative flex min-w-0 items-center gap-1 rounded-t-[15px] border-b border-[var(--kz-hairline)] bg-white/[0.02] py-1.5 pr-2 pl-4 transition-colors has-[input:focus]:bg-white/[0.045] sm:gap-2">
               <input
                 ref={inputRef}
                 value={destination}
@@ -374,7 +371,11 @@ export function Shortener() {
                 spellCheck={false}
                 placeholder="Paste a link..."
                 aria-label="Destination URL to shorten"
-                className="h-11 min-w-0 flex-1 bg-transparent text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)] focus-visible:outline-hidden! focus-visible:shadow-[inset_0_-2px_var(--kz-coral)]"
+                className="peer h-11 min-w-0 flex-1 bg-transparent text-base text-[var(--kz-mist)] placeholder:text-[var(--kz-smoke)] focus-visible:outline-hidden!"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-1.5 left-4 h-0.5 w-7 rounded-full bg-[var(--kz-coral)] opacity-0 transition-opacity peer-focus-visible:opacity-100 forced-colors:hidden"
               />
               {destination && (
                 <button
@@ -401,16 +402,16 @@ export function Shortener() {
             </div>
 
             <div className="flex min-h-11 items-center justify-between gap-2 px-4">
-              <div className="-ml-1.5 flex min-w-0 items-center gap-1 sm:gap-3">
+              <div className="-ml-1.5 flex min-w-0 items-center gap-1 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => setAdvancedOpen((v) => !v)}
                   aria-expanded={advancedOpen}
                   aria-controls={advancedOpen ? "kz-link-options" : undefined}
-                  className="kz-ghost-btn flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium"
+                  className="flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 text-[13px] font-medium text-[var(--kz-ash)] transition-colors hover:text-[var(--kz-mist)] aria-expanded:text-[var(--kz-mist)]"
                 >
                   <AtSign
-                    className={passwordOn ? "size-3.5 text-[var(--kz-coral)]" : "size-3.5"}
+                    className={advancedOpen || passwordOn ? "size-3.5 text-[var(--kz-coral)]" : "size-3.5"}
                     aria-hidden={!passwordOn}
                     aria-label={passwordOn ? "Password protection selected" : undefined}
                   />
@@ -427,7 +428,7 @@ export function Shortener() {
                   type="button"
                   onClick={() => setRulesOpen(true)}
                   aria-haspopup="dialog"
-                  className="kz-ghost-btn flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 px-1.5 text-[13px] font-medium"
+                  className="flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 text-[13px] font-medium text-[var(--kz-ash)] transition-colors hover:text-[var(--kz-mist)] aria-expanded:text-[var(--kz-mist)]"
                   title="Route, block or warn visitors by device, country, VPN…"
                 >
                   <Waypoints className="size-3.5" aria-hidden="true" />
@@ -516,7 +517,6 @@ export function Shortener() {
                         onClick={() => {
                           setShowPassword(false);
                           setPasswordError("");
-                          setRememberProtected(false);
                           setPasswordOn(false);
                           setPassword("");
                         }}
@@ -542,17 +542,6 @@ export function Shortener() {
                   )}
                   {passwordError && <p role="alert" id="kz-password-error" className="mt-2 text-[13px] leading-5 text-[var(--kz-coral)]">{passwordError}</p>}
                 </div>
-                {(passwordOn || rules.length > 0) && (
-                  <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-[13px] leading-5 text-[var(--kz-ash)] sm:col-span-2">
-                    <input
-                      type="checkbox"
-                      className="size-4 shrink-0 accent-[var(--kz-coral)]"
-                      checked={rememberProtected}
-                      onChange={(event) => setRememberProtected(event.target.checked)}
-                    />
-                    Remember this protected destination in this browser’s link history
-                  </label>
-                )}
               </div>
             )}
           </>
@@ -567,7 +556,6 @@ export function Shortener() {
         onChange={(next) => {
           setRules(next);
           setPasswordError("");
-          if (!next.length && !passwordOn) setRememberProtected(false);
         }}
       />
 

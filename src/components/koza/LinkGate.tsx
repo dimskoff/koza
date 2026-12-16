@@ -143,7 +143,7 @@ export function LinkGate({
           {h1} <span>{h2}.</span>
         </h1>
 
-        <div className="mt-8 w-full max-w-2xl">
+        <div className="kz-container mt-8">
           {problem && (
             <div className="kz-inset mb-4 space-y-3 p-4 text-sm">
               <p role="alert">{reason(problem)}{problem.status > 0 ? ` (${problem.status})` : ""}</p>

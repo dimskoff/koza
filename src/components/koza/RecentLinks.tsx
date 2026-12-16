@@ -3,7 +3,7 @@
 
 import { getSite } from "@/lib/site";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Copy, ExternalLink, Link2, Lock, Monitor, QrCode, Trash2, Unlink2 } from "lucide-react";
+import { Copy, ExternalLink, Link2, Lock, QrCode, Trash2, Unlink2 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { QrDialog } from "./QrCode";
@@ -128,17 +128,12 @@ export function RecentLinks() {
   };
 
   if (links.length === 0) return warning
-    ? <p role="status" className="mt-4 max-w-2xl text-center text-sm text-[var(--kz-ash)]">{warning}</p>
+    ? <p role="status" className="kz-container mt-4 text-center text-sm text-[var(--kz-ash)]">{warning}</p>
     : null;
 
   return (
-    <section aria-label="Your links, local to this browser" className="mt-8 w-full max-w-2xl">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-        <h2 className="text-base font-semibold tracking-tight">Recent links</h2>
-        <span className="flex items-center gap-1.5 text-xs text-[var(--kz-smoke)]">
-          <Monitor className="size-3.5" aria-hidden="true" /> This browser
-        </span>
-      </div>
+    <section aria-label="Your links, local to this browser" className="kz-container mt-4">
+      <h2 className="sr-only">Recent links</h2>
       {warning && <p role="status" className="mb-2 px-1 text-[13px] text-[var(--kz-ash)]">{warning}</p>}
       {records === null && (
         <p role="status" className="mb-2 px-1 text-[13px] text-[var(--kz-ash)]">
@@ -148,8 +143,8 @@ export function RecentLinks() {
 
       <ul
         aria-label="Saved short links"
-        className={`divide-y divide-[var(--kz-hairline)] border-y border-[var(--kz-hairline)] ${
-          links.length > 4 ? "kz-scroll max-h-[clamp(16rem,48dvh,26rem)] overflow-x-hidden overflow-y-auto" : ""
+        className={`kz-edge divide-y divide-[var(--kz-hairline)] ${
+          links.length > 4 ? "kz-scroll max-h-[clamp(16rem,48dvh,26rem)] overflow-x-hidden overflow-y-auto" : "overflow-hidden"
         }`}
       >
         {links.map((link) => {
@@ -162,7 +157,7 @@ export function RecentLinks() {
           return (
             <li
               key={link.id}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-3 transition-colors hover:bg-white/[0.025]"
+              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2.5 py-2 transition-colors hover:bg-white/[0.025]"
             >
               <LinkAvatar
                 url={status && !stale && !locked && !rules ? link.url : ""}
@@ -176,11 +171,11 @@ export function RecentLinks() {
                 className="group min-h-11 min-w-0 flex-1 cursor-pointer rounded-md text-left disabled:cursor-default"
                 title={stale ? undefined : "Click to copy link"}
               >
-                <span className="block text-[15px] leading-5 tracking-tight [overflow-wrap:anywhere]">
-                  <span className="text-[var(--kz-ash)]">{getSite().host}/</span><span className="select-all font-semibold transition-colors group-enabled:group-hover:text-[var(--kz-coral)]">{link.slug}</span>
+                <span className="block text-sm leading-5 font-medium tracking-tight [overflow-wrap:anywhere]">
+                  <span className="text-[var(--kz-ash)]">{getSite().host}/</span><span className="select-all font-medium text-[var(--kz-coral)] transition-colors group-enabled:group-hover:text-[var(--kz-mist)]">{link.slug}</span>
                   {locked && !stale && <span className="sr-only"> (Protected)</span>}
                 </span>
-                <span className="mt-1 block text-[13px] leading-[18px] text-[var(--kz-smoke)] [overflow-wrap:anywhere]">
+                <span className="mt-0.5 block text-xs leading-[17px] text-[var(--kz-smoke)] [overflow-wrap:anywhere]">
                   {removed ? "No longer available" : replaced ? "Address reused by another link" : (
                     <>
                       {link.url ? hostOf(link.url) : locked || rules ? "Private destination" : "Destination not saved"}

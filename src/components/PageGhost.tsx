@@ -16,18 +16,18 @@ export function GhostMain({ page }: { page: PageTarget }) {
   switch (page) {
     case "url":
       return (
-        <main className={HOME_MAIN_CLASS} aria-hidden="true">
+        <main className={`${HOME_MAIN_CLASS} kz-main--links`} aria-hidden="true">
           <Headline product="url" />
-          <div className="mt-8 w-full max-w-2xl">
+          <div className="kz-container mt-8">
             <ShortenerSkeleton />
           </div>
         </main>
       );
     case "box":
       return (
-        <main className={HOME_MAIN_CLASS} aria-hidden="true">
+        <main className={`${HOME_MAIN_CLASS} kz-main--box`} aria-hidden="true">
           <Headline product="box" />
-          <div className="mt-8 w-full max-w-2xl">
+          <div className="kz-container mt-8">
             <TransferSkeleton />
           </div>
         </main>

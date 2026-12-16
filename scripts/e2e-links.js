@@ -46,6 +46,7 @@ async function main() {
     await page.locator("#kz-slug").fill(slug);
     await button("Protect with a password").click();
     await field("Link password").waitFor();
+    assert.equal(await page.getByRole("checkbox", { name: /remember.*protected/i }).count(), 0);
     await button("Shorten link").click();
     await page.locator("#kz-password-error").waitFor().catch(async (error) => {
       throw new Error("Missing password feedback: " + JSON.stringify({ errors, alerts: await page.getByRole("alert").allTextContents(), posts }), { cause: error });
@@ -67,8 +68,14 @@ async function main() {
     await qr.waitFor();
     assert.equal(posts, 1);
     assert.equal(await page.evaluate(() => globalThis.copiedUrl), link.short_url);
-    const saved = await page.evaluate(() => JSON.stringify(globalThis.localStorage));
-    assert.ok(!saved.includes(destination) && !saved.includes(password), "Protected destination saved without opt-in");
+    const saved = await page.evaluate(() => ({
+      raw: JSON.stringify(globalThis.localStorage),
+      history: JSON.parse(globalThis.localStorage.getItem("koza_links_v2") || "[]"),
+    }));
+    assert.ok(!saved.raw.includes(destination) && !saved.raw.includes(password), "Protected destination or password reached local storage");
+    const entry = saved.history.find((row) => row.slug === slug);
+    assert.ok(entry?.locked && entry.url === "", "Keep only metadata for a protected link");
+    await page.locator("fieldset").getByRole("button", { name: destination, exact: true }).waitFor();
     await fits();
     await qr.press("Enter");
     const modal = page.getByRole("dialog", { name: "QR code for the short link" });

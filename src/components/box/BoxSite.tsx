@@ -78,14 +78,14 @@ export function BoxSite() {
       {isSubPage(target) ? (
         <GhostMain page={target} />
       ) : (
-        <main className="kz-main">
+        <main className={`kz-main ${leavingForUrl ? "kz-main--links" : "kz-main--box"}`}>
           {leavingForUrl ? (
             <>
               <Headline product="url" />
-              <div className="mt-8 w-full max-w-2xl"><ShortenerSkeleton /></div>
+              <div className="kz-container mt-8"><ShortenerSkeleton /></div>
             </>
           ) : (
-            <div className="w-full max-w-2xl">
+            <div className="kz-container">
               <ArrivalVeil skeleton={
                 <div aria-hidden="true">
                   <Headline product="box" />

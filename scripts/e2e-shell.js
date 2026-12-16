@@ -21,19 +21,36 @@ async function main() {
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     page.on("pageerror", (e) => unexpected.push(e.message));
-    const product = (name) => page.getByRole("navigation", { name: "Products" }).getByRole("link", { name, exact: true });
+    const siteNav = page.getByRole("navigation", { name: "Products" });
+    const product = (name) => siteNav.getByRole("link", { name, exact: true });
 
-    async function check(productName, headline, action) {
+    async function check(expectedOrigin, headline, action) {
       const title = page.getByRole("heading", { name: headline, level: 1, exact: true });
       await title.waitFor();
       await page.locator(".kz-veil").waitFor({ state: "detached" });
       await page.evaluate(() => globalThis.document.fonts.ready.then(() => true));
-      assert.equal(await product(productName).getAttribute("aria-current"), "true");
+      const home = siteNav.getByRole("link", { name: / home$/ });
+      assert.equal(await home.getAttribute("aria-current"), "true");
+      assert.equal(new URL(await home.getAttribute("href")).origin, expectedOrigin);
       assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
       assert.ok(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), "Horizontal overflow");
       const heading = await title.boundingBox();
       const bounds = await action.boundingBox();
-      assert.ok(heading.y < page.viewportSize().height / 3, "Heading is too far down the page");
+      const { width, height } = page.viewportSize();
+      assert.ok(heading.y < height * 0.39, "Heading is too far down the page");
+      const [nav, card, footer] = await Promise.all([
+        siteNav.boundingBox(),
+        page.locator("main .kz-container").first().boundingBox(),
+        page.getByRole("navigation", { name: "About Koza" }).boundingBox(),
+      ]);
+      for (const column of [card, footer]) {
+        assert.ok(Math.abs(nav.x - column.x) <= 1 && Math.abs(nav.width - column.width) <= 1,
+          "The header, card, and footer should have the same edges");
+      }
+      if (width >= 640) assert.equal(card.width, 576, "Keep the original compact column");
+      if (width === 1681 && expectedOrigin === links) {
+        assert.ok(card.y > 394 && card.y < 438, "The desktop form should sit in its original vertical band");
+      }
       assert.ok(bounds.y >= heading.y + heading.height && bounds.y + bounds.height <= page.viewportSize().height,
         "Primary action should be below the headline and visible without scrolling");
     }
@@ -41,11 +58,11 @@ async function main() {
     const shorten = page.getByRole("button", { name: "Shorten link", exact: true });
     const centerY = (box) => box.y + box.height / 2;
 
-    for (const width of [1280, 800, 320]) {
-      await page.setViewportSize({ width, height: 700 });
+    for (const width of [1681, 800, 320]) {
+      await page.setViewportSize({ width, height: width === 1681 ? 982 : 700 });
       await page.emulateMedia({ reducedMotion: width === 320 ? "reduce" : "no-preference" });
       await page.goto(links);
-      await check("Links", "Short links, zero strings.", shorten);
+      await check(links, "Short links, zero strings.", shorten);
       const [input, submit, options, rules] = await Promise.all([
         page.getByLabel("Destination URL to shorten").boundingBox(),
         shorten.boundingBox(),
@@ -62,13 +79,13 @@ async function main() {
       assert.equal(await page.getByText("Enter ↵", { exact: true }).isVisible(), width >= 768);
       await product("Box").click();
       await page.waitForURL((url) => url.origin === box);
-      await check("Box", "Files that travel straight.", page.getByRole("button", { name: /Choose files/i }));
+      await check(box, "Files that travel straight.", page.getByRole("button", { name: /Choose files/i }));
       await product("Links").click();
       await page.waitForURL((url) => url.origin === links);
       await page.getByLabel("Destination URL to shorten").waitFor();
     }
     assert.deepEqual(unexpected, []);
-    console.log("PASS: product switch, original headings and visible primary actions and shortener rows at 320/800/1280px (" + engine + ")");
+    console.log("PASS: compact shell alignment, original shortener placement and product switch at 320/800/1681px (" + engine + ")");
   } finally {
     await browser.close();
   }
