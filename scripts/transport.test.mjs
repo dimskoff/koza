@@ -308,6 +308,21 @@ test("room discovery rejoins without starting an existing peer twice", () => fix
   } finally { lobby.dispose(); }
 }));
 
+test("planned lobby drain pauses discovery without reporting a closed room", () => fixture(async (sockets) => {
+  const errors = [];
+  const lobby = new BoxLobby({
+    onReady: noop, onError: (reason) => errors.push(reason), onReceiverLeft: assert.fail, onReceiverJoined: noop,
+  });
+  try {
+    lobby.connect("ABCDEF", "test-token");
+    sockets[0].open();
+    sockets[0].receive({ type: "joined", receivers: ["active"] });
+    sockets[0].receive({ type: "bye", reason: "server-draining" });
+    assert.deepEqual(errors, ["Service restarting. New connections are paused."]);
+    assert.equal(sockets[0].readyState, 3);
+  } finally { lobby.dispose(); }
+}));
+
 test("duplicate peer-ready, route changes and signal loss preserve one direct-only session", () => fixture(async (sockets) => {
   const traffic = new TrafficMeter({ onDiagnostic: noop }, noop);
   let resumes = 0;
@@ -435,9 +450,9 @@ test("a heartbeat is not progress, including before the first block arrives", ()
 
 /** Simulate independently ordered control/data channels. Only frame delivery
  * is mocked; all sender, receiver, digest and final-receipt code is real. */
-async function passThroughRelay(dropFirst) {
+async function passThroughRelay(dropFirst, interrupted = false) {
   await fixture(async (sockets) => {
-    const input = randomBytes(6 * 1024 * 1024 + 17);
+    const input = randomBytes((interrupted ? 21 : 6) * 1024 * 1024 + 17);
     const file = new File([input], "fixture.bin");
     const delivered = [];
     const retries = [];
@@ -479,15 +494,20 @@ async function passThroughRelay(dropFirst) {
       assert.equal(sockets.length, 4);
       assert.equal(sendTask, undefined, "an OPEN but unjoined WS must not start a relay transfer");
       const frames = [];
-      let released = false;
+      let released = interrupted;
       let endSeenAt;
+      let lostAt;
+      let offers = 0;
+      let confirmations = 0;
       recv.forward = (frame) => {
-        if (frame.kind === "resend") retries.push({ ...frame, delay: Date.now() - endSeenAt });
+        if (frame.kind === "resend") retries.push({ ...frame, delay: Date.now() - (lostAt ?? endSeenAt) });
         queueMicrotask(() => send.receive(frame));
       };
       send.forward = (frame) => {
+        if (interrupted && frame.kind === "all-done" && ++offers === 1) return;
+        if (interrupted && frame.kind === "complete" && ++confirmations === 1) return;
         queueMicrotask(() => recv.receive(frame));
-        if (frame.kind === "end" && !endSeenAt) {
+        if (!interrupted && frame.kind === "end" && !endSeenAt) {
           endSeenAt = Date.now();
           setTimeout(() => {
             released = true;
@@ -498,12 +518,19 @@ async function passThroughRelay(dropFirst) {
       };
       outgoing.forward = (bytes) => {
         assert.ok(bytes.byteLength <= 65_536);
+        if (interrupted && !lostAt) { lostAt = Date.now(); return; }
         if (!released) frames.push(bytes.buffer);
         else queueMicrotask(() => incoming.receive(bytes.buffer));
       };
       outgoing.receive({ type: "lane-joined" });
       assert.ok(sendTask);
       await sendTask;
+      if (interrupted) {
+        const deadline = Date.now() + 2000;
+        while (completions < 2 && Date.now() < deadline) await delay(20);
+        assert.equal(offers, 2);
+        assert.equal(confirmations, 2);
+      }
       await delay(0);
       assert.deepEqual(failures, []);
       assert.equal(completions, 2);
@@ -525,3 +552,5 @@ async function passThroughRelay(dropFirst) {
 
 test("end overtaking all 6 MiB of reordered relay data causes zero repeats", () => passThroughRelay(false));
 test("a missing first block is retried once, after grace, with independent SHA-256", () => passThroughRelay(true));
+test("a gap beyond the send window and lost final receipts recover without duplicate files",
+  () => passThroughRelay(true, true));

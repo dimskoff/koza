@@ -415,7 +415,8 @@ export class BoxLobby {
             this.ev.onReceiverLeft(msg.peer);
           } else if (msg.type === "error" || msg.type === "bye") {
             this.dispose();
-            this.ev.onError(msg.type === "bye" ? "The room was closed." : String(msg.reason ?? "signal error"));
+            this.ev.onError(msg.reason === "server-draining" ? "Service restarting. New connections are paused."
+              : msg.type === "bye" ? "The room was closed." : String(msg.reason ?? "signal error"));
           }
         },
       });
