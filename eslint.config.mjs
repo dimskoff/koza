@@ -32,9 +32,4 @@ export default defineConfig([
       "no-empty": ["error", { allowEmptyCatch: true }],
     },
   },
-  {
-    files: ["server/rules.js", "server/server.js"],
-    // Input validation explicitly rejects control characters.
-    rules: { "no-control-regex": "warn" },
-  },
 ]);

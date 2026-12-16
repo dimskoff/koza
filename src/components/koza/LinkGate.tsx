@@ -345,7 +345,7 @@ export function LinkGate({
                     <span className="text-[var(--kz-coral)]">{cleanSlug}</span>
                   </p>
                   <a
-                    href="/"
+                    href={getSite().baseUrl}
                     className="kz-cta flex h-10 shrink-0 items-center gap-1.5 rounded-[9px] px-4 text-[13px]"
                   >
                     <Plus className="h-3.5 w-3.5" />

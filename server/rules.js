@@ -34,7 +34,7 @@ class RuleError extends Error {}
 
 const clean = (v, max = MAX_VALUE) =>
   String(v ?? "")
-    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\p{Cc}/gu, "")
     .trim()
     .slice(0, max);
 
@@ -42,7 +42,7 @@ const clean = (v, max = MAX_VALUE) =>
 const cleanText = (v, max = MAX_TEXT) =>
   String(v ?? "")
     .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+    .replace(/\p{Cc}/gu, (ch) => ch === "\n" ? ch : "")
     .replace(/\n{4,}/g, "\n\n\n")
     .trim()
     .slice(0, max);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 "use client";
 
+import { SUBPAGE_PATH } from "@/lib/pages";
 import { getSite } from "@/lib/site";
 import { ArrowUpRight, Loader2 } from "lucide-react";
 import { BoxMark, LinkMark } from "./marks";
@@ -54,15 +55,15 @@ export function SiteFooter() {
   return (
     <footer className="kz-hairline-t">
       <div className="kz-mono mx-auto flex w-full max-w-xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 text-[11px] text-[var(--kz-smoke)]">
-        <a href="/policy" onClick={onNavClick("policy")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
+        <a href={SUBPAGE_PATH.policy} onClick={onNavClick("policy")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
           policy <ArrowUpRight className="h-3 w-3" />
         </a>
         <div className="flex flex-wrap items-center gap-1">
           <GithubLink />
-          <a href="/status" onClick={onNavClick("status")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
+          <a href={SUBPAGE_PATH.status} onClick={onNavClick("status")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
             status <ArrowUpRight className="h-3 w-3" />
           </a>
-          <a href="/docs" onClick={onNavClick("docs")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
+          <a href={SUBPAGE_PATH.docs} onClick={onNavClick("docs")} className="kz-ghost-btn flex items-center gap-0.5 rounded-md px-1.5 py-1">
             api <ArrowUpRight className="h-3 w-3" />
           </a>
           <p className="px-1.5">© 2026 koza</p>
