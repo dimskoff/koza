@@ -204,5 +204,4 @@ function createGeoLookup({ disabled = DISABLED, readJson = getJson, now = Date.n
   return { lookupIp, prune, dispose };
 }
 
-const { lookupIp } = createGeoLookup();
-module.exports = { lookupIp, createGeoLookup, isPublicIp, DATACENTER_RE };
+module.exports = { createGeoLookup, isPublicIp, DATACENTER_RE };

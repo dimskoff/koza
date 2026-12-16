@@ -22,9 +22,9 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const util = require("node:util");
 const { WebSocketServer } = require("ws");
-const linkRules = require("./rules");
+const { createResolver } = require("./resolver");
 const contract = require("./contract.json");
-const { lookupIp } = require("./geo");
+const { createGeoLookup } = require("./geo");
 
 const scryptAsync = util.promisify(crypto.scrypt);
 const VERSION = require("./package.json").version;
@@ -452,56 +452,11 @@ setInterval(() => {
   for (const [k, arr] of burstHits) if (!arr.some((t) => now - t < 60_000)) burstHits.delete(k);
 }, 60_000).unref();
 
-function countClick(link, req) {
-  if (allowRate(req, "hit", 30, 60_000)) {
-    store.hit(link.id);
-  }
-}
-
-/* Decide what a visitor gets: { type: "redirect", url } | { type: "password",
- * wrong? } | { type: "notice", text, url } | { type: "block", text }.
- * `extra`: { password?, query?, referrer? } from the page that asks. */
-async function resolveLink(link, req, extra = {}) {
-  const password = typeof extra.password === "string" ? extra.password : "";
-
-  if (link.password) {
-    if (!password) return { type: "password" };
-    if (!(await verifyPass(link.password, password))) return { type: "password", wrong: true };
-  }
-
-  const rules = Array.isArray(link.rules) ? link.rules : [];
-  let decision = { type: "redirect", url: link.url };
-
-  if (rules.length) {
-    const ip = clientIp(req);
-    let geo = null;
-    const ctx = {
-      ip,
-      ua: req.headers["user-agent"] || "",
-      lang: req.headers["accept-language"] || "",
-      referrer: typeof extra.referrer === "string" ? extra.referrer : req.headers.referer || "",
-      query: new URLSearchParams(typeof extra.query === "string" ? extra.query.slice(0, 2000) : ""),
-      now: Date.now(),
-      clicks: link.clicks,
-      burst: bumpBurst(link.slug, ip),
-      geo: () => (geo ??= lookupIp(ip)),
-    };
-    const i = await linkRules.firstMatch(rules, ctx);
-    if (i >= 0) {
-      const t = rules[i].then;
-      if (t.action === "redirect") decision = { type: "redirect", url: t.url };
-      else if (t.action === "block") decision = { type: "block", text: t.text || "" };
-      else if (t.action === "notice") decision = { type: "notice", text: t.text, url: link.url };
-      else if (t.action === "password") {
-        if (!password) decision = { type: "password" };
-        else if (!(await verifyPass(t.password, password))) decision = { type: "password", wrong: true };
-      }
-    }
-  }
-
-  if (decision.type === "redirect" || decision.type === "notice") countClick(link, req);
-  return decision;
-}
+const geo = createGeoLookup();
+const resolver = createResolver({
+  getStore: () => store, verifyPass, bumpBurst, lookupIp: geo.lookupIp, clientIp, HttpError,
+});
+const { resolveLink } = resolver;
 
 function roomExpiry(r) {
   return r.createdAt + ROOM_TTL_MS;
@@ -874,7 +829,7 @@ const server = http.createServer(async (req, res) => {
             "GET /links/{slug}": "look up one link, clicks included",
             "POST /links/{slug}/hit": "count a click",
             "POST /links/{slug}/resolve":
-              "where this visitor goes — runs password + rules: { password?, query?, referrer? }",
+              "open { visitId?, query?, referrer? }, then { token, password } or { token, confirm: true }",
             "POST /links/{slug}/unlock": "trade a password for the destination url (legacy)",
             "DELETE /links/{slug}": "delete a link (admin: x-koza-key)",
           },
@@ -949,8 +904,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, req, 200, { slug, clicks: store.hit(link.id) });
     }
 
-    /* POST /links/{slug}/resolve — where does THIS visitor go? Runs the link
-     * password and the link rules. body: { password?, query?, referrer? } */
+    /* Open once with { visitId?, query?, referrer? }. Continue the returned
+     * challenge with { token, password } or { token, confirm: true }. */
     if ((m = pathname.match(/^\/api\/v1\/links\/([^/]+)\/resolve$/)) && req.method === "POST") {
       const body = await readJson(req);
       const tryingPassword = typeof body.password === "string" && body.password.length > 0;
@@ -972,10 +927,12 @@ const server = http.createServer(async (req, res) => {
       const link = store.getLink(slug);
       if (!link) return sendJson(res, req, 404, { error: "no such link" });
       const body = await readJson(req);
-      const d = await resolveLink(link, req, { password: typeof body.password === "string" ? body.password : "" });
+      const d = await resolveLink(link, req, body);
       if (d.type === "redirect") return sendJson(res, req, 200, { url: d.url, unlocked: true });
-      if (d.type === "password") return sendJson(res, req, 403, { error: "wrong password" });
-      return sendJson(res, req, 403, { error: "use POST /links/{slug}/resolve", decision: d.type });
+      if (d.type === "password") return sendJson(res, req, 403, { error: "password required or incorrect", token: d.token });
+      return sendJson(res, req, 403, {
+        error: "use POST /links/{slug}/resolve", decision: d.type, token: d.token, text: d.text,
+      });
     }
 
     /* ── box rooms ── */
@@ -1099,13 +1056,14 @@ const server = http.createServer(async (req, res) => {
         }
         if (d.type === "password") {
           return sendJson(res, req, 403, {
-            error: "password required — POST /api/v1/links/:slug/resolve { password }",
+            error: "password required — POST /api/v1/links/:slug/resolve { token, password }",
             slug,
             locked: true,
+            token: d.token,
           });
         }
         if (d.type === "block") return sendJson(res, req, 403, { error: d.text || "access blocked", blocked: true });
-        return sendJson(res, req, 200, { notice: d.text, url: d.url });
+        return sendJson(res, req, 200, { notice: d.text, token: d.token });
       }
     }
 
@@ -1489,6 +1447,8 @@ function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   policy.dispose();
+  geo.dispose();
+  resolver.dispose();
   saveDb();
   store?.drain();
   server.close(() => {

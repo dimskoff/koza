@@ -49,3 +49,35 @@ To roll back to the old release, stop the new one and restore its pre-upgrade
 backup offline. This does **not** export post-upgrade writes: retain the new
 database and reconcile any additional changes before downgrading. Test rollback
 before opening the new server to traffic.
+
+## What counts as a visit
+
+* A successful redirect decision issues one permission to continue; it cannot
+  prove that the browser loaded the destination. It increments `visits` and
+  `clicks` atomically. Use `visits gte N` followed by a block to admit exactly
+  N redirects on a new link. The rate-limited legacy `/hit` adds an analytics
+  click only. It cannot consume a visit or alter a visit limit.
+* A notice increments `notices` when issued, not `visits` or `clicks`. A
+  password prompt, an unsuccessful attempt and a block grant no visits.
+  Active-link totals in `/api/v1/stats` exclude deleted links.
+* Start `POST /api/v1/links/{slug}/resolve` with a fresh random `visitId`
+  (e.g. a UUID), `query` without the leading question mark, and `referrer`.
+  These fields are optional. Query strings over 8,192 UTF-8 bytes return 414,
+  never a truncated decision. Empty parameters exist, and value comparisons
+  use the first occurrence of a repeated key.
+* Continue with the returned opaque `token` and either `password` or
+  `confirm: true`, not a new opening. Even an already successful password
+  retry must supply the password again. A notice response does not include
+  a destination URL. Legacy links with both password stages can return a
+  second, distinct challenge. A new creation cannot combine those stages.
+* For five minutes, retrying an identical opening with the same `visitId`
+  or a continuation with the same token does not count the decision twice.
+  Changing the opening payload under the same id returns 409. The visitor's
+  IP and user agent must stay consistent across the frontend and API.
+  Random draws, rule inputs and the IP burst sample stay fixed; an exact
+  usage limit is checked again before granting a redirect.
+* This short-lived state is held in one API process, not in the database.
+  A restart, expired token or replaced link requires a fresh opening (410
+  for an obsolete token, 404 for a deleted link). A retry without an id, or
+  after expiry or restart, is a new opening. When the live state limit is
+  reached the service may return 503 instead of evicting valid decisions.
