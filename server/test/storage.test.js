@@ -187,6 +187,18 @@ test("cursor order is stable when timestamps are equal", (t) => {
   assert.equal(a.totals().links, 101);
 });
 
+test("cursor pages span tied dates and older dates without repetition", (t) => {
+  const a = sandbox(t).open();
+  for (const [slug, createdAt] of [["from-new", 3], ["tied-1", 2], ["tied-2", 2], ["from-old", 1]]) {
+    assert.equal(a.createLink({ ...link(slug), createdAt }), true);
+  }
+  const first = a.listLinks(2);
+  const next = a.listLinks(2, first.at(-1));
+  assert.deepEqual(first.map((row) => row.slug), ["from-new", "tied-1"]);
+  assert.deepEqual(next.map((row) => row.slug), ["tied-2", "from-old"]);
+  assert.deepEqual(a.listLinks(2, next.at(-1)), []);
+});
+
 test("a non-Koza database or damaged SQLite file is never initialized as empty", (t) => {
   const s = sandbox(t);
   const file = path.join(s.dir, "koza.sqlite");

@@ -6,6 +6,8 @@ const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const { apiFixture } = require("./api-helper.cjs");
 const { createDestinationPolicy, PolicyUnavailable } = require("../destination-policy");
@@ -52,7 +54,7 @@ test("idempotent creation coalesces concurrent retries, survives restart and rej
   assert.equal((await second.request("/api/v1/stats")).body.links_count, 1);
 });
 
-test("admin list exposes all 101 links once in stable cursor order", async (t) => {
+test("admin list and CLI expose all 101 links once in stable cursor order", async (t) => {
   const fixture = apiFixture(t);
   const links = {};
   for (let i = 0; i < 101; i++) {
@@ -73,6 +75,19 @@ test("admin list exposes all 101 links once in stable cursor order", async (t) =
   assert.deepEqual([...a.items, ...b.items].map((l) => l.slug), Object.keys(links).sort());
   assert.equal((await listing("?limit=0")).status, 400);
   assert.equal((await listing("?cursor=malformed")).status, 400);
+  const cli = async (...args) => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath, [path.join(__dirname, "../../cli/koza.mjs"), "list", ...args],
+      { env: { ...process.env, KOZA_URL: api.url, KOZA_ADMIN_KEY: fixture.admin }, timeout: 15_000 },
+    );
+    return JSON.parse(stdout);
+  };
+  assert.deepEqual(await cli(), a);
+  assert.deepEqual(await cli(a.next_cursor), b);
+  assert.deepEqual(await cli("--all"), {
+    total: 101, count: 101, items: [...a.items, ...b.items], next_cursor: null,
+  });
+  await assert.rejects(() => cli("--all", a.next_cursor), /no cursor/);
 });
 
 test("blocklist updates keep a verified snapshot until removal and never read files per destination", async (t) => {
