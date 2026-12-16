@@ -74,6 +74,10 @@ receiver and POST/PUT sender own each slot. A second receiver gets 409
 instead of replacing a waiting user. Pass `x-koza-token` for uploads and
 `x-koza-password` for locked downloads. A successful upload means the
 server forwarded the exact length and flushed the download response.
+If the source changed length, the upload returns 422 when the sender is
+still connected. If the receiver disconnects, there is no success response.
+In both cases the slot is released for a subsequent complete attempt and
+the failed upload does not add completed HTTP bytes.
 
 In `/api/v1/stats`, `transfer_stats.total_bytes_relayed` counts completed
 WebSocket binary writes including headers and retransmissions plus completed
@@ -85,3 +89,9 @@ attempts, failures, headers, payloads, per-lane queue peaks, HTTP bytes
 and receiver-reported progress. Progress counts the highest acknowledged
 prefix per pair and can include direct traffic. None of these counters
 measures saved files, TLS overhead or TURN traffic on a different server.
+
+To check the administrative room list on loopback with 20, then 40 rooms
+with independent connected pairs, run `node --test server/bench/room-list.cjs`.
+It verifies complete cursor pages and online state and reports median and
+p95 response times. Treat the observed timings as local diagnostics, not
+an external or production throughput promise.
