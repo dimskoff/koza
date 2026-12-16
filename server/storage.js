@@ -239,6 +239,7 @@ function openStore(directory, Database = DatabaseSync) {
       page: db.prepare(`SELECT ${COLUMNS} FROM links WHERE created_at < ? OR (created_at = ? AND slug > ?)
         ORDER BY created_at DESC, slug ASC LIMIT ?`),
       hit: db.prepare("UPDATE links SET clicks=clicks+1 WHERE id=? RETURNING clicks"),
+      visitCount: db.prepare("SELECT visits FROM links WHERE id=?"),
       notice: db.prepare("UPDATE links SET notices=notices+1 WHERE id=?"),
       visit: db.prepare("UPDATE links SET clicks=clicks+1, visits=visits+1 WHERE id=? AND visits=?"),
       addRoom: db.prepare("INSERT INTO rooms VALUES(?,?)"),
@@ -278,6 +279,7 @@ function openStore(directory, Database = DatabaseSync) {
       createLink: (link, request) => execute(() => sql.insert.run(...linkArgs(link, request)).changes === 1, true),
       removeLink: (slug) => execute(() => sql.remove.run(slug).changes === 1, true),
       hit: (id) => execute(() => sql.hit.get(id)?.clicks, true),
+      visitCount: (id) => execute(() => sql.visitCount.get(id)?.visits),
       notice: (id) => execute(() => sql.notice.run(id).changes === 1, true),
       // A stale visitor must re-evaluate the exact usage rules, never claim
       // the same last slot as another visitor who finished during an await.
