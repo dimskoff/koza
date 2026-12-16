@@ -145,7 +145,17 @@ export async function closeRoom(code: string, token: string): Promise<void> {
   }
 }
 
-export async function openRoom(files: readonly File[], password: string | null, directOnly: boolean, key: string): Promise<LiveRoom> {
+export async function cancelRoomRequest(key: string): Promise<void> {
+  await request(ROOMS + "/cancel-request", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cancel_key: key }),
+    keepalive: true,
+  });
+}
+
+export async function openRoom(files: readonly File[], password: string | null, directOnly: boolean,
+  key: string, cancelKey: string): Promise<LiveRoom> {
   // Detached before the first await: the API and every sender share one immutable selection.
   const snapshot = Object.freeze([...files]);
   const manifest = freezeManifest(snapshot);
@@ -158,6 +168,7 @@ export async function openRoom(files: readonly File[], password: string | null, 
       files: manifest,
       ...(password !== null ? { password: password.trim() } : {}),
       idempotency_key: key,
+      cancel_key: cancelKey,
       transport: directOnly ? "direct-only" : "auto",
     }),
   });
