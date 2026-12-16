@@ -105,6 +105,13 @@ async function main() {
     assert.equal(await field(1, "Value").inputValue(), samples[1].value);
     await field(0, "Value").fill("");
     assert.ok(await apply.isDisabled());
+    await field(0, "Value").fill(samples[0].value);
+    await field(0, "Action").selectOption("notice");
+    await page.setViewportSize({ width: 320, height: 420 });
+    await field(0, "Notice text").fill("Длинное сообщение ".repeat(24));
+    assert.ok(await field(0, "Notice text").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert.ok(await apply.evaluate((el) => el.getBoundingClientRect().bottom <= el.ownerDocument.defaultView.innerHeight));
+    await page.setViewportSize({ width: 320, height: 680 });
     await button("Cancel").click();
     await closed();
     assert.equal(payloads.length, 0, "Only the final explicit submit may create a link");
@@ -118,8 +125,19 @@ async function main() {
     assert.deepEqual(payloads[0].rules.map((r) => r.when[0]), samples);
     const { link } = await result.json();
     assert.equal(link.rules, 4);
+    // Let the history POST and its response settle before leaving the page.
+    // Aborting a pending intercepted request during navigation can surface
+    // as a spurious WebKit access-control error rather than an AbortError.
+    await page.getByRole("region", { name: "Your links, local to this browser" }).getByText(/0 clicks/).waitFor();
     for (const [query, expected] of [["src=tg", targets[0]], ["src=привет", targets[1]],
-      ["src=001", targets[2]], ["src=1", targets[3]], ["src=", targets[3]], ["unrelated=1", destination]]) {
+      ["src=001", targets[2]], ["src=1", targets[3]], ["src", targets[3]], ["src=", targets[3]],
+      ["src=001&src=tg", targets[2]], ["unrelated=1", destination]]) {
+      const probe = await fetch(api + "/api/v1/links/" + link.slug + "/resolve", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query }), signal: AbortSignal.timeout(10_000),
+      });
+      assert.equal(probe.status, 200);
+      assert.equal((await probe.json()).decision.url, expected, "API: " + query);
       const response = await page.goto(link.short_url + "?" + query);
       assert.equal(response.status(), 200);
       const app = page.getByRole("link", { name: "Open app" });
@@ -127,7 +145,7 @@ async function main() {
     }
     assert.deepEqual([...external], []);
     assert.deepEqual(errors, []);
-    console.log("PASS: " + engine + " 320px rule editor: keyboard, cancel, shadow, text, 001, Unicode, exists, six live decisions");
+    console.log("PASS: " + engine + " 320px rule editor: keyboard, cancel, shadow, text, 001, Unicode, exists, eight live page/API decisions");
   } finally {
     await browser.close();
   }
