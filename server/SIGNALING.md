@@ -33,6 +33,15 @@ older clients that send a room password on each data lane must be refreshed.
    `lane-ready` before sending data. The browser starts with one lane per
    side. A direct-only room disallows both WebSocket and HTTP relay.
 
+The browser adds an independent, randomly generated `cancel_key` to an
+idempotent room creation request. If the page leaves before it knows the
+room code, it posts that key in JSON to
+`/api/v1/box/rooms/cancel-request` using a keepalive request. The API only
+uses the key for that creation, retains a short cancellation window, and
+accepts either arrival order. Clients should not put this key in a URL.
+Once the browser knows the room code, the normal authenticated DELETE is
+used instead. A failed keepalive does not extend the room lifetime.
+
 A socket has eight seconds to join. A primary receiver heartbeat
 (`{ "type": "ping", "ts": 123 }`) renews its two-minute lane authorization.
 An unjoined health probe gets a single `pong` and closes. On rejection, handle

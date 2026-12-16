@@ -9,6 +9,9 @@ const RETRY_KEY = /^[A-Za-z0-9_-]{16,128}$/;
 const GRANT_TTL_MS = 2 * 60_000;
 const MAX_PENDING_GRANTS = 64;
 const MAX_TIMEOUT = 2 ** 31 - 1;
+const CANCEL_WINDOW_MS = 2 * 60_000;
+const MAX_CANCEL_REQUESTS = 2048;
+const CANCEL_KEY = /^[a-f0-9]{32}$/;
 
 function fingerprint(code, files, createdAt) {
   // A session label, not a proof of file content. Only the endpoints can
@@ -94,6 +97,8 @@ function createRooms({
   const grants = new WeakMap();
   const retries = new Map();
   const retryByRoom = new WeakMap();
+  const cancellable = new Map();
+  const cancellationByRoom = new WeakMap();
   const secret = crypto.randomBytes(32);
   const opaqueKey = (data) => crypto.createHmac("sha256", secret).update(data).digest("hex");
   const expiry = (room) => room.createdAt + ttl;
@@ -105,6 +110,9 @@ function createRooms({
     grants.delete(room);
     const key = retryByRoom.get(room);
     if (key) retries.delete(key);
+    const request = cancellationByRoom.get(room);
+    if (request) request.code = null;
+    cancellationByRoom.delete(room);
     closeRoom(room.code, reason);
   }
 
@@ -148,11 +156,13 @@ function createRooms({
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     retries.clear();
+    cancellable.clear();
     for (const room of Object.values(getRooms())) forget(room, "shutdown");
   }
 
   function prune() {
     const time = now();
+    pruneCancellations(time);
     for (const room of Object.values(getRooms())) {
       if (time >= expiry(room)) expire(room);
     }
@@ -183,11 +193,47 @@ function createRooms({
     };
   }
 
-  async function persist({ files, password: plain, transport }) {
+  function pruneCancellations(time) {
+    for (const [id, request] of cancellable) {
+      if (request.until <= time) cancellable.delete(id);
+    }
+  }
+
+  function cancellationFor(key) {
+    if (typeof key !== "string" || !CANCEL_KEY.test(key)) throw new HttpError(400, "invalid cancellation key");
+    const id = opaqueKey("room-cancel:" + key);
+    const time = now();
+    const previous = cancellable.get(id);
+    if (previous && previous.until > time) return previous;
+    if (previous) cancellable.delete(id);
+    if (cancellable.size >= MAX_CANCEL_REQUESTS) pruneCancellations(time);
+    if (cancellable.size >= MAX_CANCEL_REQUESTS) throw new HttpError(429, "too many outstanding room requests");
+    const request = { until: time + CANCEL_WINDOW_MS, cancelled: false, creation: null, code: null };
+    cancellable.set(id, request);
+    return request;
+  }
+
+  function cancel(key) {
+    const request = cancellationFor(key);
+    // Keep an independent short tombstone for a create arriving after the
+    // departing browser's keepalive. Never cancel an unrelated room.
+    request.cancelled = true;
+    const room = request.code && raw(request.code);
+    if (room && cancellationByRoom.get(room) === request) {
+      deleteRoom(room.code);
+      forget(room, "room-deleted");
+    }
+    request.code = null;
+  }
+
+  async function persist({ files, password: plain, transport }, request) {
     let password = null;
     if (plain) {
       const salt = newSalt();
       password = { kind: "scrypt", salt, hash: await hashPass(plain, salt) };
+    }
+    if (request && (request.cancelled || request.until <= now())) {
+      throw new HttpError(410, "room creation no longer active");
     }
     let code;
     do { code = newCode(); } while (raw(code));
@@ -199,6 +245,10 @@ function createRooms({
       senderToken: crypto.randomBytes(24).toString("hex"),
     };
     createRoom(room);
+    if (request) {
+      request.code = room.code;
+      cancellationByRoom.set(room, request);
+    }
     schedule(room);
     return room;
   }
@@ -206,7 +256,11 @@ function createRooms({
   async function open(body, headerKey) {
     const offer = validateOffer(body, config, HttpError);
     const key = headerKey ?? body.idempotency_key;
-    if (key === undefined) return persist(offer);
+    const cancelKey = body.cancel_key;
+    if (cancelKey !== undefined && (typeof cancelKey !== "string" || !CANCEL_KEY.test(cancelKey))) {
+      throw new HttpError(400, "invalid cancellation key");
+    }
+    if (key === undefined && cancelKey === undefined) return persist(offer);
     if (typeof key !== "string" || !RETRY_KEY.test(key) ||
         (body.idempotency_key !== undefined && key !== body.idempotency_key)) {
       throw new HttpError(400, "invalid idempotency key");
@@ -214,18 +268,28 @@ function createRooms({
     // A retry token is a bearer secret. Retain only keyed digests, including
     // for the password-bearing request; coalesce in-flight hashing as well.
     const id = opaqueKey(key);
-    const intent = opaqueKey(JSON.stringify(offer));
+    const intent = opaqueKey(JSON.stringify([offer, cancelKey ?? null]));
     const saved = retries.get(id);
     if (saved) {
       if (saved.intent !== intent) throw new HttpError(409, "idempotency key has a different request");
       const room = await saved.result;
+      if (saved.request?.cancelled) throw new HttpError(410, "room creation cancelled");
       if (getLiveRoom(room.code) !== room) throw new HttpError(410, "room no longer active");
       return room;
     }
-    const result = persist(offer);
-    retries.set(id, { intent, result });
+    const request = cancelKey === undefined ? null : cancellationFor(cancelKey);
+    if (request?.cancelled) throw new HttpError(410, "room creation cancelled");
+    if (request) {
+      if (request.creation && request.creation !== id) {
+        throw new HttpError(409, "cancellation key already belongs to a room request");
+      }
+      request.creation = id;
+    }
+    const result = persist(offer, request);
+    retries.set(id, { intent, result, request });
     try {
       const room = await result;
+      if (request?.cancelled) throw new HttpError(410, "room creation cancelled");
       retryByRoom.set(room, id);
       return room;
     } catch (error) {
@@ -270,6 +334,11 @@ function createRooms({
       rate("rooms", 40);
       const room = await open(await readJson(req), req.headers["idempotency-key"]);
       return reply(201, { room: view(room, true), sender_token: room.senderToken });
+    }
+    if (path === "/api/v1/box/rooms/cancel-request" && req.method === "POST") {
+      rate("room-cancellations", 40);
+      cancel((await readJson(req)).cancel_key);
+      return reply(200, { cancelled: true });
     }
     if (path === "/api/v1/box/rooms" && req.method === "GET") {
       if (!authorized(req)) throw new HttpError(401, "admin key required");

@@ -13,7 +13,8 @@ import { FileGlyph, FingerprintHover, PeerSpin, ScanSweep } from "./visuals";
 import { ReceiversList } from "./ReceiversList";
 import { type BoxFile, fmtEta, prettySize, shortLinkOf } from "./lib";
 import {
-  closeRoom, failureMessage, inspectLifetime, openRoom, passwordHint, requestKey, validRoomPassword, type LiveRoom,
+  cancelRoomRequest, closeRoom, failureMessage, inspectLifetime, openRoom,
+  passwordHint, requestKey, validRoomPassword, type LiveRoom,
 } from "./room-api";
 import { atRoomExpiry } from "./room-lifetime";
 import { MAX_FILES } from "./transfer-integrity";
@@ -92,6 +93,7 @@ export function TransferCard() {
   const generation = useRef(0);
   const busy = useRef(false);
   const creationKey = useRef("");
+  const creationCancel = useRef("");
   const resetAfterClose = useRef(false);
   const copiedTimer = useRef<number | null>(null);
   const creating = stage === "creating";
@@ -130,10 +132,17 @@ export function TransferCard() {
       generation.current++;
       busy.current = false;
       creationKey.current = "";
+      const cancel = creationCancel.current;
+      creationCancel.current = "";
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
       const current = session.current;
       session.current = null;
-      if (!current) return;
+      if (!current) {
+        if (cancel) void cancelRoomRequest(cancel).catch(() => {
+          // A disconnected tab cannot confirm cleanup. Room TTL still applies.
+        });
+        return;
+      }
       current.dispose();
       void closeRoom(current.live.room.code, current.live.token).catch(() => {
         // Keepalive is best effort on page exit. The server still enforces expiry.
@@ -159,6 +168,7 @@ export function TransferCard() {
 
   const changed = () => {
     creationKey.current = "";
+    creationCancel.current = "";
     setErrorReason("");
   };
 
@@ -191,7 +201,9 @@ export function TransferCard() {
     try {
       // Reuse the key if a response was lost and the selection has not changed.
       creationKey.current ||= requestKey();
-      const created = await openRoom(staged.map((item) => item.file), protect ? password : null, directOnly, creationKey.current);
+      creationCancel.current ||= requestKey();
+      const created = await openRoom(staged.map((item) => item.file), protect ? password : null,
+        directOnly, creationKey.current, creationCancel.current);
       if (id !== generation.current) {
         await closeRoom(created.room.code, created.token);
         return;
@@ -199,6 +211,7 @@ export function TransferCard() {
       const current = new SenderSession(created, setView);
       session.current = current;
       creationKey.current = "";
+      creationCancel.current = "";
       setOffer(created.room);
       setStage("live");
       setPassword("");

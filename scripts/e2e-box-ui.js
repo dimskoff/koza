@@ -75,6 +75,7 @@ async function main() {
   const allowedSocketHosts = new Set([api, base, site].map((url) => new URL(url).host));
   const created = new Map();
   const releasePost = Promise.withResolvers();
+  const releaseDeparturePost = Promise.withResolvers();
   let deliverSlow;
   try {
     async function newPage(role) {
@@ -265,13 +266,63 @@ async function main() {
     assert.equal((await response(path)).status, 404);
     assert.equal(deletes, 3);
     created.delete(room.code);
+
+    // Let the API commit real data but hold the response before the browser
+    // can learn the room code. Only an actual departure should cancel it.
+    const departing = await newPage("departing sender");
+    const serverCommitted = Promise.withResolvers();
+    await departing.route((url) => url.pathname === roomsPath, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const result = await route.fetch();
+      assert.equal(result.status(), 201);
+      const { room: abandoned, sender_token: token } = await result.json();
+      created.set(abandoned.code, token);
+      serverCommitted.resolve(abandoned.code);
+      await releaseDeparturePost.promise;
+      // The navigation ends the originating page; there is no consumer now.
+      await route.fulfill({ response: result }).catch(() => {});
+    });
+    await departing.goto(base);
+    await departing.getByTestId("box-files").setInputFiles(specimen("departing.bin"));
+    await departing.getByTestId("box-lifetime").filter({ hasText: "after opening" }).waitFor();
+    await departing.getByTestId("box-create").click();
+    const abandoned = await Promise.race([
+      serverCommitted.promise, delay(8_000, undefined, { ref: false }).then(() => assert.fail("Room was not created")),
+    ]);
+    const abandonedPath = roomsPath + "/" + abandoned;
+    await departing.evaluate(() => {
+      globalThis.dispatchEvent(new Event("blur"));
+      globalThis.document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const statusLink = departing.getByRole("link", { name: "status", exact: true });
+    departing.once("dialog", (dialog) => dialog.dismiss());
+    await statusLink.click();
+    assert.ok(await departing.getByTestId("box-create").isDisabled());
+    assert.equal((await response(abandonedPath)).status, 200, "Focus loss and refused navigation must not cancel");
+    departing.once("dialog", (dialog) => dialog.accept());
+    await Promise.all([departing.waitForURL(/\/status$/), statusLink.click()]);
+    releaseDeparturePost.resolve();
+    let remaining;
+    for (let i = 0; i < 50; i++) {
+      remaining = await response(abandonedPath);
+      await remaining.body?.cancel();
+      if (remaining.status === 404) break;
+      await delay(50);
+    }
+    assert.equal(remaining.status, 404, "Confirmed departure must cancel even an unread room creation");
+    created.delete(abandoned);
+    await departing.goBack();
+    await departing.getByTestId("box-files").waitFor({ state: "attached" });
+    assert.equal(await departing.getByTestId("box-code").count(), 0, "Back must not revive the abandoned room");
+
     for (let i = 0; i < 50 && (await sockets()) !== initialSockets; i++) await delay(50);
     assert.equal(await sockets(), initialSockets);
     assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
     assert.deepEqual(errors, []);
-    console.log("Box UI PASS:", name, "input/drop limits; one manifest/ZIP; two receivers; navigation guard; closure retries");
+    console.log("Box UI PASS:", name, "input/drop limits; one manifest/ZIP; two receivers; navigation guard; closure retries; pending exit");
   } finally {
     releasePost.resolve();
+    releaseDeparturePost.resolve();
     deliverSlow?.();
     await browser.close();
     for (const [code, token] of created) {

@@ -3,7 +3,7 @@
 
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const { startBox } = require("./box-fixture");
 const { createRooms, validateOffer, pageOfRooms } = require("../rooms");
 
@@ -99,4 +99,51 @@ test("opening a reservation and posting an ordinary zero-byte file differ", asyn
   assert.equal(b.room.reserved, false);
   assert.equal(b.room.file_count, 1);
   assert.equal(b.room.total_size, 0);
+});
+
+test("departing browser cancellation removes only its committed room even before it reads the response", async (t) => {
+  const { call, post } = await startBox(t);
+  const body = { files, idempotency_key: randomUUID(), cancel_key: randomBytes(16).toString("hex") };
+  const open = await post(url, body);
+  const other = await (await post(url, { files })).json();
+  assert.equal(open.status, 201);
+  const started = (await open.json()).room.code;
+  for (let i = 0; i < 2; i++) {
+    const response = await post(url + "/cancel-request", { cancel_key: body.cancel_key });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { cancelled: true });
+  }
+  assert.equal((await call(url + "/" + started)).status, 404);
+  assert.equal((await call(url + "/" + other.room.code)).status, 200);
+  assert.equal((await post(url, body)).status, 410, "A late retry must not reopen an abandoned room");
+});
+
+test("a keepalive cancellation arriving first leaves no room when creation follows", async (t) => {
+  const { call, post, admin } = await startBox(t);
+  const body = { files, idempotency_key: randomUUID(), cancel_key: randomBytes(16).toString("hex") };
+  assert.equal((await post(url + "/cancel-request", { cancel_key: body.cancel_key })).status, 200);
+  assert.equal((await post(url, body)).status, 410);
+  const list = await (await call(url, { headers: { "x-koza-key": admin } })).json();
+  assert.equal(list.total, 0);
+});
+
+test("cancellation during password work does not persist the waiting room", async () => {
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const rooms = createRooms({
+    config, HttpError, allowRate: () => true,
+    hashPass: async () => { entered.resolve(); return finish.promise; },
+    newSalt: () => "fixture", createRoom: () => assert.fail("Cancelled create persisted"),
+    origin: "http://localhost", ttl: 5000,
+  });
+  const http = { readJson: async (req) => req.body, sendJson: (_res, _req, status) => status };
+  const key = randomBytes(16).toString("hex");
+  const request = (route, body) => rooms.route({ method: "POST", headers: {}, body }, {}, null, "/api/v1/" + route, http);
+  const open = assert.rejects(request(url, {
+    files, password: "example", idempotency_key: randomUUID(), cancel_key: key,
+  }), (error) => error.status === 410);
+  await entered.promise;
+  assert.equal(await request(url + "/cancel-request", { cancel_key: key }), 200);
+  finish.resolve("fixture-hash");
+  await open;
 });
