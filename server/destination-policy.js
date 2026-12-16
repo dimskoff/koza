@@ -5,39 +5,9 @@ const fs = require("node:fs/promises");
 const { domainToASCII } = require("node:url");
 const { isIP } = require("node:net");
 const { publicIp } = require("./public-ip");
-const contract = require("./contract.json");
-
-const MAX_URL_LENGTH = contract.maxUrlLength;
-
-/* Any app scheme is allowed (happ://, tg://, steam://, mailto:, …) except the
- * ones a browser would execute or resolve locally. */
-const BLOCKED_SCHEMES = new Set(contract.blockedSchemes);
-const SCHEME_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BARE_SCHEME_RE = new RegExp(`^(${contract.bareSchemes.join("|")}):`, "i");
+const { normalizeUrl } = require("./link-contract");
 
 const isWebUrl = (u) => u.protocol === "http:" || u.protocol === "https:";
-
-function normalizeUrl(raw) {
-  if (typeof raw !== "string") return null;
-  let value = raw.trim();
-  if (!value || value.length > MAX_URL_LENGTH) return null;
-  if (/[\s\p{Cc}]/u.test(value)) return null;
-  /* no scheme typed → assume a web address */
-  if (!SCHEME_URL_RE.test(value) && !BARE_SCHEME_RE.test(value)) value = `https://${value}`;
-  try {
-    const u = new URL(value);
-    if (BLOCKED_SCHEMES.has(u.protocol.toLowerCase())) return null;
-    if (isWebUrl(u)) {
-      if (!u.hostname) return null;
-      if (!u.hostname.includes(".") && !u.hostname.startsWith("[")) return null;
-      return u.toString();
-    }
-    /* custom scheme: keep exactly what the user typed (URL() may re-encode it) */
-    return value;
-  } catch {
-    return null;
-  }
-}
 
 function domainMatches(hostname, domain) {
   return hostname === domain || hostname.endsWith(`.${domain}`);

@@ -127,7 +127,7 @@ export function LinkGate({
   };
 
   const [h1, h2] = HEADLINE[decision.type];
-  const targetUrl = decision.type === "redirect" ? normalizeUrl(decision.url) : null;
+  const targetUrl = decision.type === "redirect" ? normalizeUrl(decision.url, true) : null;
 
   return (
     <div className="kz-root flex min-h-dvh flex-col">

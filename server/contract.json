@@ -72,34 +72,40 @@
         "is",
         "is_not"
       ],
-      "kind": "codes"
+      "kind": "codes",
+      "geo": true
     },
     "vpn": {
       "ops": [
         "is",
         "is_not"
       ],
-      "kind": "none"
+      "kind": "none",
+      "geo": true
     },
     "datacenter": {
       "ops": [
         "is",
         "is_not"
       ],
-      "kind": "none"
+      "kind": "none",
+      "geo": true
     },
     "ip": {
       "ops": [
         "is",
         "is_not"
       ],
-      "kind": "cidrs"
+      "kind": "cidrs",
+      "maxItems": 50
     },
     "ip_burst": {
       "ops": [
         "gt"
       ],
-      "kind": "int"
+      "kind": "int",
+      "min": 0,
+      "max": 1000000000
     },
     "visits": {
       "ops": [
@@ -107,7 +113,9 @@
         "lt",
         "gte"
       ],
-      "kind": "int"
+      "kind": "int",
+      "min": 0,
+      "max": 1000000000
     },
     "param": {
       "ops": [
@@ -116,7 +124,8 @@
         "contains",
         "exists"
       ],
-      "kind": "param"
+      "kind": "param",
+      "maxKeyLength": 64
     },
     "device": {
       "ops": [
@@ -170,7 +179,9 @@
       "ops": [
         "lt"
       ],
-      "kind": "percent"
+      "kind": "percent",
+      "min": 1,
+      "max": 99
     }
   },
   "actions": [
