@@ -4,6 +4,7 @@
 import { RulesModal } from "./RuleEditor";
 import { toApiRules, type RuleDraft } from "./rules";
 import { getSite } from "@/lib/site";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -37,6 +38,7 @@ import {
 type Phase = "idle" | "working" | "done";
 
 export function Shortener() {
+  const hydrated = useHydrated();
   const [destination, setDestination] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [slug, setSlug] = useState("");
@@ -276,7 +278,7 @@ export function Shortener() {
 
   return (
     <div className="relative mx-auto w-full max-w-2xl">
-      <fieldset disabled={working} aria-busy={working} className="kz-edge relative min-w-0 overflow-hidden pb-2.5 transition-shadow duration-300">
+      <fieldset disabled={!hydrated || working} aria-busy={!hydrated || working} className="kz-edge relative min-w-0 overflow-hidden pb-2.5 transition-shadow duration-300">
         {isDone && (
           <motion.div
             initial={{ opacity: 0 }}

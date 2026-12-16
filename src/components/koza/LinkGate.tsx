@@ -2,6 +2,7 @@
 "use client";
 
 import { getSite } from "@/lib/site";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, Ban, Check, Info, KeyRound, Loader2, Lock, Plus, X } from "lucide-react";
@@ -54,6 +55,7 @@ export function LinkGate({
   referrer?: string;
   visitId?: string;
 }) {
+  const hydrated = useHydrated();
   const cleanSlug = slug.trim().toLowerCase();
   const [decision, setDecision] = useState(initial);
   const [problem, setProblem] = useState<Unavailable | null>(initial.type === "unavailable" ? initial : null);
@@ -63,6 +65,12 @@ export function LinkGate({
   const [copied, setCopied] = useState(false);
   const [wait, setWait] = useState(initial.type === "unavailable" ? initial.retryAfter ?? 0 : 0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const continueRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!hydrated || document.activeElement !== document.body) return;
+    if (decision.type === "password") inputRef.current?.focus();
+    else if (decision.type === "notice") continueRef.current?.focus();
+  }, [decision.type, hydrated]);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
@@ -144,7 +152,7 @@ export function LinkGate({
               {problem.status === 410 ? (
                 <button className="kz-neutral-btn px-4 py-2" onClick={() => window.location.reload()}>Reopen link</button>
               ) : decision.type === "unavailable" && (
-                <button disabled={unlocking || wait > 0} onClick={() => void resolve()} className="kz-neutral-btn px-4 py-2">
+                <button disabled={!hydrated || unlocking || wait > 0} onClick={() => void resolve()} className="kz-neutral-btn px-4 py-2">
                   Try again
                 </button>
               )}
@@ -187,7 +195,7 @@ export function LinkGate({
                       placeholder="Enter password..."
                       aria-label="Link password"
                       aria-invalid={pwWrong}
-                      autoFocus
+                      disabled={!hydrated}
                       autoComplete="off"
                       className="kz-mono h-10 w-full min-w-0 flex-1 bg-transparent text-[15px] text-[var(--kz-mist)] outline-none placeholder:text-[var(--kz-smoke)]"
                     />
@@ -208,7 +216,7 @@ export function LinkGate({
                     <button
                       type="button"
                       onClick={() => void resolve()}
-                      disabled={!pw.trim() || unlocking || wait > 0 || problem?.status === 410}
+                      disabled={!hydrated || !pw.trim() || unlocking || wait > 0 || problem?.status === 410}
                       className="kz-cta flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-4 text-[13px] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {unlocking ? (
@@ -267,9 +275,9 @@ export function LinkGate({
                   </span>
                   <button
                     type="button"
-                    autoFocus
+                    ref={continueRef}
                     onClick={() => void resolve()}
-                    disabled={unlocking || wait > 0 || problem?.status === 410}
+                    disabled={!hydrated || unlocking || wait > 0 || problem?.status === 410}
                     className="kz-cta flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-[9px] px-4 text-[13px]"
                   >
                     Continue <ArrowRight className="h-3.5 w-3.5" />
