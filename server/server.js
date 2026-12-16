@@ -14,7 +14,8 @@
  */
 
 const http = require("node:http");
-const fs = require("node:fs");
+const { createDestinationPolicy } = require("./destination-policy");
+const { createShortener, publicLink } = require("./shortener");
 const { openStore, StorageError } = require("./storage");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -138,7 +139,6 @@ function saveDb() {
 }
 
 /* ── ids, hashing, validation ───────────────────────────────────────── */
-const SLUG_ALPHABET = contract.slugAlphabet;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0)
 const SLUG_RE = new RegExp(contract.slugPattern);
 const RESERVED = new Set(contract.reservedSlugs);
@@ -181,132 +181,10 @@ async function verifyPass(stored, pw) {
   return safeEqual(stored.hash, hashed);
 }
 
-const MAX_URL_LENGTH = contract.maxUrlLength;
-
-/* Any app scheme is allowed (happ://, tg://, steam://, mailto:, …) except the
- * ones a browser would execute or resolve locally. */
-const BLOCKED_SCHEMES = new Set(contract.blockedSchemes);
-const SCHEME_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BARE_SCHEME_RE = new RegExp(`^(${contract.bareSchemes.join("|")}):`, "i");
-
-const isWebUrl = (u) => u.protocol === "http:" || u.protocol === "https:";
-
-function normalizeUrl(raw) {
-  if (typeof raw !== "string") return null;
-  let value = raw.trim();
-  if (!value || value.length > MAX_URL_LENGTH) return null;
-  if (/[\s\u0000-\u001f\u007f]/.test(value)) return null;
-  /* no scheme typed → assume a web address */
-  if (!SCHEME_URL_RE.test(value) && !BARE_SCHEME_RE.test(value)) value = `https://${value}`;
-  try {
-    const u = new URL(value);
-    if (BLOCKED_SCHEMES.has(u.protocol.toLowerCase())) return null;
-    if (isWebUrl(u)) {
-      if (!u.hostname) return null;
-      if (!u.hostname.includes(".") && !u.hostname.startsWith("[")) return null;
-      return u.toString();
-    }
-    /* custom scheme: keep exactly what the user typed (URL() may re-encode it) */
-    return value;
-  } catch {
-    return null;
-  }
-}
-
-/* ── destination policy (anti-abuse) ────────────────────────────────── */
-let blocklistCache = { mtimeMs: -1, domains: [] };
-
-function fileBlocklist() {
-  try {
-    const st = fs.statSync(BLOCKLIST_FILE);
-    if (st.mtimeMs !== blocklistCache.mtimeMs) {
-      const domains = fs
-        .readFileSync(BLOCKLIST_FILE, "utf8")
-        .split(/\r?\n/)
-        .map((l) => l.replace(/#.*/, "").trim().toLowerCase())
-        .filter(Boolean);
-      blocklistCache = { mtimeMs: st.mtimeMs, domains };
-    }
-  } catch {
-    blocklistCache = { mtimeMs: -1, domains: [] };
-  }
-  return blocklistCache.domains;
-}
-
-function domainMatches(hostname, domain) {
-  return hostname === domain || hostname.endsWith(`.${domain}`);
-}
-
-function isPrivateHost(hostname) {
-  const h = hostname.replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
-    return true;
-  }
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
-    const [a, b] = h.split(".").map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127)
-    );
-  }
-  if (h.includes(":")) {
-    return h === "::1" || h === "::" || /^f[cd]/i.test(h) || /^fe80/i.test(h) || h.startsWith("::ffff:");
-  }
-  return false;
-}
-
-async function safeBrowsingFlagged(url) {
-  if (!SAFE_BROWSING_KEY) return false;
-  try {
-    const r = await fetch(
-      `https://safebrowsing.googleapis.com/v4/threatMatches:find?key=${encodeURIComponent(SAFE_BROWSING_KEY)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          client: { clientId: "koza", clientVersion: VERSION },
-          threatInfo: {
-            threatTypes: ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"],
-            platformTypes: ["ANY_PLATFORM"],
-            threatEntryTypes: ["URL"],
-            threatEntries: [{ url }],
-          },
-        }),
-        signal: AbortSignal.timeout(3000),
-      },
-    );
-    if (!r.ok) return false;
-    const data = await r.json();
-    return Array.isArray(data.matches) && data.matches.length > 0;
-  } catch {
-    return false; /* fail open: an outage of the lookup must not break shortening */
-  }
-}
-
-/* Returns an error string if the destination is not allowed, else null. */
-async function destinationError(normalized) {
-  const u = new URL(normalized);
-  const hostname = u.hostname.toLowerCase();
-  if (u.username || u.password) return "links with embedded credentials are not allowed";
-  if (!isWebUrl(u)) {
-    /* app links (happ://…): no host to check beyond the blocklist */
-    const blocked = [...BLOCKED_DOMAINS_ENV, ...fileBlocklist()];
-    if (hostname && blocked.some((d) => domainMatches(hostname, d))) return "this destination is blocked";
-    return null;
-  }
-  if (isPrivateHost(hostname)) return "private or local addresses cannot be shortened";
-  const own = [HOST, BOX_HOST].map((h) => h.split(":")[0]);
-  if (own.some((d) => domainMatches(hostname, d))) return "links to this service cannot be shortened";
-  const blocked = [...BLOCKED_DOMAINS_ENV, ...fileBlocklist()];
-  if (blocked.some((d) => domainMatches(hostname, d))) return "this destination is blocked";
-  if (await safeBrowsingFlagged(normalized)) return "this destination is flagged as unsafe";
-  return null;
-}
+const policy = createDestinationPolicy({
+  blocklistFile: BLOCKLIST_FILE, configured: BLOCKED_DOMAINS_ENV,
+  hosts: [HOST, BOX_HOST], key: SAFE_BROWSING_KEY, version: VERSION,
+});
 
 /* Fixed-window per-IP limits; the burst rule uses rolling seconds. */
 const limits = createLimits();
@@ -538,23 +416,7 @@ function closeSubLine(code, reason) {
   if (hadBytes) saveDb();
 }
 
-/* ── wire shapes ────────────────────────────────────────────────────── */
-function publicLink(l, origin, includeProtectedUrl = false) {
-  const isLocked = Boolean(l.password);
-  const ruleCount = Array.isArray(l.rules) ? l.rules.length : 0;
-  /* links with rules never reveal their destination here — otherwise a
-   * blocked visitor could just read it from the API */
-  const hidden = (isLocked || ruleCount > 0) && !includeProtectedUrl;
-  return {
-    slug: l.slug,
-    url: hidden ? null : l.url,
-    short_url: `${origin}/${l.slug}`,
-    password: isLocked,
-    rules: ruleCount,
-    clicks: l.clicks,
-    created_at: new Date(l.createdAt).toISOString(),
-  };
-}
+const shortener = createShortener({ policy, newSalt, hashPass, randomFrom, HttpError });
 
 /* ── link rules: who goes where ─────────────────────────────────────── */
 
@@ -718,6 +580,7 @@ const server = http.createServer(async (req, res) => {
         cpu_cores: os.cpus()?.length || 1,
         load_avg: os.loadavg().map((n) => Number(n.toFixed(2))),
         turn_enabled: Boolean(TURN_SECRET),
+        destination_policy: policy.status(),
         ws_clients: wss.clients ? wss.clients.size : 0,
         transfer_stats: relayMetrics.snapshot(),
         /* Only facts this process can actually observe. If it answers, the
@@ -755,8 +618,9 @@ const server = http.createServer(async (req, res) => {
         docs: `${origin}/docs`,
         endpoints: {
           shortener: {
-            "POST /shorten": "create a short link — { url, slug?, password? }",
-            "GET /links": "list all links (admin: x-koza-key)",
+            "POST /shorten": "create a short link: { url, slug?, requirePassword?, password?, rules?, idempotencyKey? }",
+            "POST /links/status": "refresh history metadata: { slugs } (1-50)",
+            "GET /links": "list links (admin: x-koza-key) with optional limit and cursor",
             "GET /links/{slug}": "look up one link, clicks included",
             "POST /links/{slug}/hit": "count a click",
             "POST /links/{slug}/resolve":
@@ -785,75 +649,28 @@ const server = http.createServer(async (req, res) => {
       if (!allowRate(req, "shorten", 60, 60_000)) {
         return sendJson(res, req, 429, { error: "rate limit exceeded — slow down" });
       }
-      const body = await readJson(req);
-      const normalized = normalizeUrl(body.url);
-      if (!normalized) {
-        return sendJson(res, req, 400, { error: "invalid url — try https://example.com" });
-      }
-      const policyError = await destinationError(normalized);
-      if (policyError) {
-        return sendJson(res, req, 422, { error: policyError });
-      }
-
-      let slug = "";
-      if (body.slug) {
-        slug = String(body.slug).trim().toLowerCase();
-        if (!SLUG_RE.test(slug)) {
-          return sendJson(res, req, 400, {
-            error: "invalid slug — 3-32 chars, lowercase a-z / 0-9 / dashes",
-          });
-        }
-        if (RESERVED.has(slug)) {
-          return sendJson(res, req, 409, { error: "this name is reserved" });
-        }
-      }
-
-      const pw = typeof body.password === "string" ? body.password.trim() : "";
-      if (pw && pw.length < 4) {
-        return sendJson(res, req, 400, { error: "password too short — at least 4 characters" });
-      }
-
-      let rules = [];
+      const aborted = new AbortController();
+      const cancel = () => aborted.abort();
+      res.once("close", cancel);
       try {
-        rules = await linkRules.validateRules(body.rules, { normalizeUrl, destinationError });
-      } catch (err) {
-        if (err instanceof linkRules.RuleError) return sendJson(res, req, 400, { error: err.message });
-        throw err;
+        const link = await shortener.shorten(store, await readJson(req), aborted.signal);
+        return sendJson(res, req, 201, { link: publicLink(link, origin, true) });
+      } finally {
+        res.off("close", cancel);
       }
-      for (const r of rules) {
-        if (r.then.action === "password") {
-          const s = newSalt();
-          r.then.password = { kind: "scrypt", salt: s, hash: await hashPass(r.then.password, s) };
-        }
-      }
+    }
 
-      const salt = newSalt();
-      const hashedPw = pw ? await hashPass(pw, salt) : null;
-      const link = {
-        slug,
-        url: normalized,
-        password: pw ? { kind: "scrypt", salt, hash: hashedPw } : null,
-        ...(rules.length ? { rules } : {}),
-        clicks: 0,
-        createdAt: Date.now(),
-      };
-      // Do not reserve a name before the asynchronous checks. The unique
-      // index is the arbiter, even for requests completing at the same time.
-      if (slug) {
-        if (!store.createLink(link)) return sendJson(res, req, 409, { error: "slug already taken" });
-      } else {
-        do {
-          link.slug = randomFrom(SLUG_ALPHABET, 6);
-        } while (RESERVED.has(link.slug) || !store.createLink(link));
+    if (pathname === "/api/v1/links/status" && req.method === "POST") {
+      if (!allowRate(req, "history", 30, 60_000)) {
+        return sendJson(res, req, 429, { error: "too many history refreshes" });
       }
-      return sendJson(res, req, 201, { link: publicLink(link, origin, true) });
+      const { slugs } = await readJson(req);
+      return sendJson(res, req, 200, shortener.status(store, slugs));
     }
 
     if (pathname === "/api/v1/links" && req.method === "GET") {
       if (!authorized(req)) return sendJson(res, req, 401, { error: "admin key required" });
-      const links = store.listLinks(100)
-        .map((l) => publicLink(l, origin, false));
-      return sendJson(res, req, 200, { count: links.length, links });
+      return sendJson(res, req, 200, shortener.list(store, url.searchParams, origin));
     }
 
     if ((m = pathname.match(/^\/api\/v1\/links\/([^/]+)$/))) {
@@ -1338,6 +1155,7 @@ function shutdown() {
   shuttingDown = true;
   clearInterval(limitTimer);
   rooms.stop();
+  policy.dispose();
   saveDb();
   store?.drain();
   server.close(() => {

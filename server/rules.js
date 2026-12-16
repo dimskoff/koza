@@ -53,13 +53,36 @@ const list = (v) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+function integer(value, low, high, where) {
+  const numeric = typeof value === "number" ||
+    (typeof value === "string" && /^\d+$/.test(value));
+  const n = numeric ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n) || n < low || n > high) {
+    throw new RuleError(`${where}: enter a whole number between ${low} and ${high}`);
+  }
+  return n;
+}
+
+function subnet(item, where) {
+  const [addr, bits, extra] = item.split("/");
+  const family = net.isIP(addr);
+  if (!family || extra !== undefined) throw new RuleError(`${where}: invalid IP or subnet`);
+  return {
+    addr, type: family === 6 ? "ipv6" : "ipv4",
+    bits: bits === undefined ? undefined : integer(bits, 0, family === 6 ? 128 : 32, where),
+  };
+}
+
 function validateCondition(c, where) {
-  if (!c || typeof c !== "object") throw new RuleError(`${where}: bad condition`);
-  const field = String(c.field || "");
-  const spec = FIELDS[field];
-  if (!spec) throw new RuleError(`${where}: unknown condition "${field}"`);
-  const op = String(c.op || "");
-  if (!spec.ops.includes(op)) throw new RuleError(`${where}: "${op}" can't be used with ${field}`);
+  if (!c || typeof c !== "object" || Array.isArray(c)) throw new RuleError(`${where}: bad condition`);
+  const { field, op } = c;
+  const spec = typeof field === "string" && Object.hasOwn(FIELDS, field) ? FIELDS[field] : null;
+  if (!spec) throw new RuleError(`${where}: unknown field`);
+  if (!spec.ops.includes(op)) throw new RuleError(`${where}: invalid operator for ${field}`);
+  if (!["none", "int", "percent"].includes(spec.kind) && op !== "exists" &&
+      (typeof c.value !== "string" || c.value.length > MAX_VALUE)) {
+    throw new RuleError(`${where}: value must be text of at most ${MAX_VALUE} characters`);
+  }
   const out = { field, op };
 
   switch (spec.kind) {
@@ -76,29 +99,16 @@ function validateCondition(c, where) {
     case "cidrs": {
       const items = list(c.value);
       if (!items.length || items.length > 50) throw new RuleError(`${where}: list 1–50 IPs or subnets`);
-      for (const it of items) {
-        const [addr, bits] = it.split("/");
-        const fam = net.isIP(addr);
-        const max = fam === 6 ? 128 : 32;
-        if (!fam || (bits !== undefined && !(Number(bits) >= 0 && Number(bits) <= max))) {
-          throw new RuleError(`${where}: "${it}" is not an IP or subnet`);
-        }
-      }
+      for (const item of items) subnet(item, where);
       out.value = items.join(",");
       break;
     }
-    case "int": {
-      const n = Number(c.value);
-      if (!Number.isInteger(n) || n < 0 || n > 1e9) throw new RuleError(`${where}: enter a whole number`);
-      out.value = String(n);
+    case "int":
+      out.value = String(integer(c.value, 0, 1e9, where));
       break;
-    }
-    case "percent": {
-      const n = Number(c.value);
-      if (!(n > 0 && n < 100)) throw new RuleError(`${where}: percent must be between 1 and 99`);
-      out.value = String(Math.round(n));
+    case "percent":
+      out.value = String(integer(c.value, 1, 99, where));
       break;
-    }
     case "enum": {
       const v = clean(c.value).toLowerCase();
       if (!spec.values.includes(v)) throw new RuleError(`${where}: pick one of ${spec.values.join(", ")}`);
@@ -106,7 +116,7 @@ function validateCondition(c, where) {
       break;
     }
     case "param": {
-      const key = clean(c.key, 64);
+      const key = typeof c.key === "string" ? c.key.trim() : "";
       if (!/^[\w.\-[\]]{1,64}$/.test(key)) throw new RuleError(`${where}: parameter name like "ref"`);
       out.key = key;
       if (op !== "exists") {
@@ -132,11 +142,10 @@ function validateCondition(c, where) {
   return out;
 }
 
-/* Validates user input. `normalizeUrl` / `destinationError` come from the
- * server so redirect targets follow the same rules as the main link.
- * Returns rules with `password` still in plain text (hashed by the caller). */
-async function validateRules(input, { normalizeUrl, destinationError }) {
-  if (input === undefined || input === null) return [];
+/* Validate shape first. The shortener checks all distinct destinations
+ * together, then replaces each rule password with its salted hash. */
+async function validateRules(input, { normalizeUrl }) {
+  if (input === undefined) return [];
   if (!Array.isArray(input)) throw new RuleError("rules must be a list");
   if (input.length > MAX_RULES) throw new RuleError(`at most ${MAX_RULES} rules`);
 
@@ -144,23 +153,27 @@ async function validateRules(input, { normalizeUrl, destinationError }) {
   for (let i = 0; i < input.length; i++) {
     const r = input[i];
     const where = `rule ${i + 1}`;
-    if (!r || typeof r !== "object") throw new RuleError(`${where}: bad rule`);
-    const when = Array.isArray(r.when) ? r.when : [];
+    if (!r || typeof r !== "object" || Array.isArray(r)) throw new RuleError(`${where}: bad rule`);
+    if (!Array.isArray(r.when)) throw new RuleError(`${where}: when must be a list (use [] for always)`);
+    const when = r.when;
+    if (!when.length && i + 1 < input.length) throw new RuleError(`${where}: always must be the last rule`);
     if (when.length > MAX_CONDITIONS) throw new RuleError(`${where}: at most ${MAX_CONDITIONS} conditions`);
     const conditions = when.map((c, k) => validateCondition(c, `${where}, condition ${k + 1}`));
 
     const t = r.then || {};
-    const action = String(t.action || "");
+    const action = t.action;
     if (!ACTIONS.includes(action)) throw new RuleError(`${where}: choose what happens`);
     const then = { action };
+    if ((action === "notice" || action === "block") && t.text !== undefined &&
+        (typeof t.text !== "string" || t.text.length > MAX_TEXT)) {
+      throw new RuleError(`${where}: text must be at most ${MAX_TEXT} characters`);
+    }
     if (action === "redirect") {
       const url = normalizeUrl(t.url);
       if (!url) throw new RuleError(`${where}: redirect target is not a valid link`);
-      const bad = await destinationError(url);
-      if (bad) throw new RuleError(`${where}: ${bad}`);
       then.url = url;
     } else if (action === "password") {
-      const pw = String(t.password ?? "").trim();
+      const pw = typeof t.password === "string" ? t.password.trim() : "";
       if (pw.length < minPasswordLength) throw new RuleError(`${where}: password needs at least ${minPasswordLength} characters`);
       then.password = pw;
     } else if (action === "notice") {
@@ -180,7 +193,7 @@ async function validateRules(input, { normalizeUrl, destinationError }) {
 
 function deviceOf(ua) {
   const s = String(ua || "");
-  if (!s) return "bot";
+  if (!s) return "";
   if (
     /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegram|discord|slack|curl|wget|python|httpclient|okhttp|go-http|headless/i.test(
       s,
@@ -190,7 +203,7 @@ function deviceOf(ua) {
   }
   if (/ipad|tablet|kindle|silk|playbook|(android(?!.*mobile))/i.test(s)) return "tablet";
   if (/mobi|iphone|ipod|android.*mobile|windows phone|blackberry|opera mini/i.test(s)) return "mobile";
-  return "desktop";
+  return /windows|macintosh|linux|x11|cros/i.test(s) ? "desktop" : "";
 }
 
 function osOf(ua) {
@@ -203,26 +216,31 @@ function osOf(ua) {
   return "";
 }
 
-const primaryLang = (accept) =>
-  String(accept || "")
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
+// Highest nonzero quality wins; preserve header order when weights tie.
+function primaryLang(accept) {
+  let language = "";
+  let best = 0;
+  for (const item of String(accept || "").toLowerCase().split(",")) {
+    const m = item.trim().match(/^([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(?:\s*;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/);
+    if (!m) continue;
+    const weight = m[2] === undefined ? 1 : Number(m[2]);
+    if (weight > best) {
+      best = weight;
+      language = m[1];
+    }
+  }
+  return language;
+}
 
 function ipInList(ip, value) {
   const fam = net.isIP(ip.replace(/^::ffff:/, "")) || 0;
-  if (!fam) return false;
+  if (!fam) return null;
   const bare = ip.replace(/^::ffff:/, "");
   const bl = new net.BlockList();
   for (const it of value.split(",")) {
-    const [addr, bits] = it.split("/");
-    const type = net.isIP(addr) === 6 ? "ipv6" : "ipv4";
-    try {
-      if (bits === undefined) bl.addAddress(addr, type);
-      else bl.addSubnet(addr, Number(bits), type);
-    } catch {
-      /* validated on save; ignore anything odd */
-    }
+    const {addr, type, bits} = subnet(it, "stored IP condition");
+    if (bits === undefined) bl.addAddress(addr, type);
+    else bl.addSubnet(addr, bits, type);
   }
   return bl.check(bare, fam === 6 ? "ipv6" : "ipv4");
 }
@@ -230,11 +248,11 @@ function ipInList(ip, value) {
 /* ctx: { ip, ua, lang, referrer, query: URLSearchParams, now, clicks, burst,
  *        geo: () => Promise<{country, vpn, datacenter}> } */
 async function conditionMatches(c, ctx) {
-  const pos = (yes) => (c.op === "is_not" || c.op === "not_contains" ? !yes : yes);
+  const pos = (yes) => yes != null && (c.op === "is_not" || c.op === "not_contains" ? !yes : yes);
   switch (c.field) {
     case "country": {
       const g = await ctx.geo();
-      return pos(Boolean(g.country) && c.value.split(",").includes(g.country.toLowerCase()));
+      return !!g.country && pos(c.value.split(",").includes(g.country.toLowerCase()));
     }
     case "vpn":
       return pos((await ctx.geo()).vpn);
@@ -255,12 +273,13 @@ async function conditionMatches(c, ctx) {
       return pos(has && v === c.value);
     }
     case "device":
-      return pos(deviceOf(ctx.ua) === c.value);
-    case "os":
-      return pos(osOf(ctx.ua) === c.value);
+    case "os": {
+      const observed = c.field === "device" ? deviceOf(ctx.ua) : osOf(ctx.ua);
+      return !!observed && pos(observed === c.value);
+    }
     case "language": {
       const lang = primaryLang(ctx.lang);
-      return pos(c.value.split(",").some((code) => lang === code || lang.startsWith(`${code}-`)));
+      return !!lang && pos(c.value.split(",").some((code) => lang === code || lang.startsWith(`${code}-`)));
     }
     case "referrer":
       return pos(String(ctx.referrer || "").toLowerCase().includes(c.value));
@@ -269,7 +288,7 @@ async function conditionMatches(c, ctx) {
       return c.op === "before" ? ctx.now < t : ctx.now >= t;
     }
     case "random":
-      return Math.random() * 100 < Number(c.value);
+      return (ctx.random ? ctx.random(c) : Math.random()) * 100 < Number(c.value);
     default:
       return false;
   }
@@ -311,5 +330,6 @@ module.exports = {
   needsGeo,
   deviceOf,
   osOf,
+  primaryLang,
   publicRule,
 };
