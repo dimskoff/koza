@@ -91,6 +91,7 @@ async function main() {
       KOZA_BASE_URL: site, KOZA_BOX_URL: box, KOZA_GEO_LOOKUP: "0",
       KOZA_LOCAL_ICE_ONLY: "1", KOZA_EXTERNAL_ASSETS: "0", KOZA_STUN_URLS: "",
       KOZA_TRUST_PROXY: "0", KOZA_BIND_HOST: host,
+      KOZA_TEST_BROWSER: process.env.KOZA_TEST_BROWSER || "chromium",
     });
     const admin = randomBytes(24).toString("hex");
     const backend = launch("server/server.js", {

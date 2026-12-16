@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { createHash, randomBytes } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
-const { chromium } = require("playwright");
+const { launchBrowser, name: engine } = require("./test-playwright");
 const { testOrigin } = require("./test-support");
 const verifyRoute = require("./verify-route");
 
@@ -35,7 +35,7 @@ async function main() {
   }
 
   const before = await stats();
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  const browser = await launchBrowser();
   try {
     async function createPage(role) {
       const context = await browser.newContext({ acceptDownloads: true, reducedMotion: "reduce" });
@@ -144,7 +144,7 @@ async function main() {
     assert.equal((await stats()).sockets, before.sockets);
     assert.deepEqual(errors, []);
     assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
-    console.log("Browser PASS:", mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
+    console.log("Browser PASS:", engine, mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
   } finally {
     await browser.close();
     if (token && code) {
