@@ -2,7 +2,7 @@
 // Uses only the standalone app + temporary local backend started by test-local.js.
 const assert = require("node:assert/strict");
 const { randomBytes } = require("node:crypto");
-const { chromium } = require("playwright");
+const { launchBrowser, name: engine } = require("./test-playwright");
 const { testOrigin } = require("./test-support");
 
 async function main() {
@@ -14,7 +14,7 @@ async function main() {
   const destination = "happ://add/koza-demo";
   const external = new Set();
   const errors = [];
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  const browser = await launchBrowser();
   try {
     const context = await browser.newContext({ viewport: { width: 320, height: 680 }, reducedMotion: "reduce" });
     await context.route("**/*", (route) => {
@@ -38,12 +38,17 @@ async function main() {
     const fits = async () => assert.ok(await page.evaluate(() =>
       globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), "320px horizontal overflow");
     await page.goto(site + "/");
-    await field("Destination URL to shorten").fill(destination);
     await button("Advanced options").click();
+    await page.locator("#kz-slug").waitFor(); // Wait for React before typing into the server-rendered field.
+    await field("Destination URL to shorten").fill(destination);
+    await button("Clear input").waitFor();
     await page.locator("#kz-slug").fill(slug);
     await button("Protect with a password").click();
+    await field("Link password").waitFor();
     await button("Shorten link").click();
-    await page.locator("#kz-password-error").waitFor();
+    await page.locator("#kz-password-error").waitFor().catch(async (error) => {
+      throw new Error("Missing password feedback: " + JSON.stringify({ errors, alerts: await page.getByRole("alert").allTextContents(), posts }), { cause: error });
+    });
     assert.equal(posts, 0, "Empty password must not submit a request");
     await fits();
 
@@ -64,12 +69,22 @@ async function main() {
     const saved = await page.evaluate(() => JSON.stringify(globalThis.localStorage));
     assert.ok(!saved.includes(destination) && !saved.includes(password), "Protected destination saved without opt-in");
     await fits();
-    await qr.click();
+    await qr.press("Enter");
     const modal = page.getByRole("dialog", { name: "QR code for the short link" });
     await modal.getByRole("img", { name: "QR code for " + link.short_url }).locator("svg").waitFor();
+    const close = modal.getByRole("button", { name: "Close QR" });
+    const copy = modal.getByRole("button", { name: "Copy link" });
+    const focused = (locator) => locator.evaluate((el) => el === el.ownerDocument.activeElement);
+    await close.focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await focused(copy), "Shift+Tab must stay in the dialog");
+    await page.keyboard.press("Tab");
+    assert.ok(await focused(close), "Tab must stay in the dialog");
+    await page.keyboard.press("Control+Enter");
+    assert.equal(posts, 1, "Dialog keys cannot submit the background form");
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "hidden" });
-    assert.ok(await qr.evaluate((el) => el === el.ownerDocument.activeElement), "QR must return focus");
+    assert.ok(await focused(qr), "QR must return focus");
 
     const locked = await page.goto(link.short_url);
     assert.equal(locked.status(), 200);
@@ -84,7 +99,7 @@ async function main() {
     assert.equal(missing.status(), 404);
     assert.deepEqual([...external], []);
     assert.deepEqual(errors, []);
-    console.log("PASS: standalone links at 320px: protection, private history, QR keyboard focus, unlock, HTTP 404");
+    console.log("PASS: standalone links at 320px (" + engine + "): protection, private history, QR keyboard focus, unlock, HTTP 404");
   } finally {
     await browser.close();
   }
