@@ -6,7 +6,7 @@ import { getSite } from "@/lib/site";
 export function generateMetadata(): Metadata {
   return {
     title: `incoming line · ${getSite().boxHost}`,
-    description: "A direct line is opening — files travel straight to you.",
+    description: "Review the offer, expiry and relay options before receiving files.",
   };
 }
 

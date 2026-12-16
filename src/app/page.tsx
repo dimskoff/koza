@@ -14,9 +14,9 @@ export async function generateMetadata(): Promise<Metadata> {
   const { host, boxHost } = getSite();
 
   if (await onBoxHost()) {
-    const title = `${boxHost} — Files that travel straight`;
+    const title = `${boxHost} — Share files by link`;
     const description =
-      "Drop files, share a code or link, and bytes move directly between devices — never stored.";
+      "Share files by code or link. Choose direct-only transfer or allow a relay.";
     return {
       title,
       description,

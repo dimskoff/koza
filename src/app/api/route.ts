@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
 import { NextResponse } from "next/server";
+import { getSite } from "@/lib/site";
 
-/* /api is shorthand — send curious humans and curl scripts to v1 */
-export function GET(req: Request) {
-  return NextResponse.redirect(new URL("/api/v1", req.url), 307);
+// The inbound URL may carry the proxy's internal hostname.
+export function GET() {
+  return NextResponse.redirect(new URL("/api/v1", getSite().baseUrl), 307);
 }
