@@ -108,3 +108,13 @@ attempts, failures, headers, payloads, per-lane queue peaks, HTTP bytes
 and receiver-reported progress. Progress counts the highest acknowledged
 prefix per pair and can include direct traffic. None of these counters
 measures saved files, TLS overhead or TURN traffic on a different server.
+
+Run `node --test server/bench/lanes.cjs` to measure the single-lane baseline
+and compare 1, 2, 4 and 6 lanes on isolated loopback instances. It reports
+primary and lane setup, time to first payload (from join and from dispatch),
+measured control RTT, SHA-verified goodput, duplicates, per-lane wire bytes
+and peak queues. The three-room case uses eight peers per room on a single
+source IP. The RTT sweep delays delivery at each endpoint (0/40/120 ms target
+peer RTT); it does not simulate physical NAT, TCP loss, or a bandwidth cap.
+It injects no retries and counts duplicate delivery, not TCP retransmits.
+Do not infer a production lane count or device capacity from these timings.
