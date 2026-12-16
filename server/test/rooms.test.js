@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MPL-2.0
+"use strict";
+
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { randomUUID } = require("node:crypto");
+const { startBox } = require("./box-fixture");
+const { createRooms, validateOffer, pageOfRooms } = require("../rooms");
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+const config = { maxFilesPerRoom: 12, minPasswordLength: 4 };
+const files = [{ name: "notes.txt", size: 12 }, { name: "пустой.txt", size: 0 }];
+const url = "box/rooms";
+
+test("the approved manifest is exact, with a separate non-downloadable reservation", () => {
+  const valid = validateOffer({ files }, config, HttpError);
+  assert.deepEqual(valid.files, files);
+  assert.deepEqual(validateOffer({ reserve: true }, config, HttpError).files, []);
+  for (const body of [{}, { files: [] }, { files, reserve: true }, { files, password: "  " }]) {
+    assert.throws(() => validateOffer(body, config, HttpError), HttpError);
+  }
+  for (const file of [null, {}, { name: "a", size: "1" }, { name: "a", size: 0.1 },
+    { name: "a", size: 2 ** 53 }, { name: "a", size: -1 }, { name: " ", size: 0 },
+    { name: "a".repeat(256), size: 1 }]) {
+    assert.throws(() => validateOffer({ files: [files[0], file] }, config, HttpError), /files\[1\]/);
+  }
+});
+
+test("expiry is checked at the exact boundary, regardless of cleanup timing", () => {
+  const room = { code: "ABC123", createdAt: 400 };
+  const registry = { [room.code]: room };
+  let now = 499;
+  const closed = [];
+  const rooms = createRooms({
+    getRooms: () => registry, deleteRoom: (code) => delete registry[code],
+    closeRoom: (code, reason) => closed.push([code, reason]), ttl: 100, now: () => now,
+  });
+  assert.equal(rooms.getLiveRoom(room.code), room);
+  now++;
+  assert.equal(rooms.getLiveRoom(room.code), null);
+  assert.equal(rooms.getLiveRoom(room.code), null);
+  assert.deepEqual(closed, [[room.code, "room-expired"]]);
+});
+
+test("admin cursor preserves old rooms and equal timestamps", () => {
+  const rooms = Array.from({ length: 101 }, (_, i) => ({ code: "BOX" + (200 - i), createdAt: 1 }));
+  const first = pageOfRooms(rooms, new URLSearchParams(), HttpError);
+  const second = pageOfRooms(rooms, new URLSearchParams({ cursor: first.next }), HttpError);
+  assert.equal(first.page.length, 100);
+  assert.equal(second.page.length, 1);
+  assert.equal(second.next, null);
+  assert.equal(new Set([...first.page, ...second.page].map((r) => r.code)).size, 101);
+});
+
+test("the API coalesces retries and discloses a private offer only after unlock", async (t) => {
+  const { call, post, admin } = await startBox(t);
+  const body = { files, password: randomUUID(), idempotency_key: randomUUID(), transport: "direct-only" };
+  const replies = await Promise.all([post(url, body), post(url, body)]);
+  const [a, b] = await Promise.all(replies.map((r) => r.json()));
+  assert.deepEqual(replies.map((r) => r.status), [201, 201]);
+  assert.equal(a.room.code, b.room.code);
+  assert.equal(a.sender_token, b.sender_token);
+  assert.deepEqual(a.room.files, files);
+  assert.equal(a.room.reserved, false);
+  assert.equal(a.room.transport, "direct-only");
+  const list = await (await call(url, { headers: { "x-koza-key": admin } })).json();
+  assert.equal(list.total, 1);
+  assert.equal(list.next_cursor, null);
+  const path = url + "/" + a.room.code;
+  const { room } = await (await call(path)).json();
+  assert.equal(room.password, true);
+  assert.equal(room.file_count, files.length);
+  assert.equal(room.total_size, 12);
+  assert.equal(room.fingerprint, null);
+  assert.deepEqual(room.files, []);
+  const unlocked = await (await post(path + "/unlock", { password: body.password })).json();
+  assert.deepEqual(unlocked.room.files, files);
+  assert.equal(unlocked.room.fingerprint, a.room.fingerprint);
+  assert.ok(unlocked.receiver_token);
+  assert.ok(unlocked.receiver_token_ttl_ms <= 120_000);
+  const removed = await call(path, { method: "DELETE", headers: { "x-koza-token": a.sender_token } });
+  assert.equal(removed.status, 200);
+  assert.equal((await call(path)).status, 404);
+});
+
+test("opening a reservation and posting an ordinary zero-byte file differ", async (t) => {
+  const { post } = await startBox(t);
+  const a = await (await post(url, { reserve: true })).json();
+  assert.equal(a.room.reserved, true);
+  const b = await (await post(url, { files: [files[1]] })).json();
+  assert.equal(b.room.reserved, false);
+  assert.equal(b.room.file_count, 1);
+  assert.equal(b.room.total_size, 0);
+});
