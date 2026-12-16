@@ -22,7 +22,7 @@ No accounts or ads. Self-hostable with Docker Compose. The API counts link visit
 - **Link rules** — "IF … THEN …", first match wins: route, password-protect, warn
   (notice + Continue) or block by country, VPN/proxy, datacenter IP, IP / subnet, IP
   burst, visit count, URL parameter, device, OS, language, referrer, date or a random
-  share (A/B). One-click presets: iPhone → App Store, block bots / VPN, expiry, limits.
+  share (A/B). Write and reorder If/Then rules directly.
 - Abuse guards: private/LAN addresses, URLs with embedded credentials and links back to the
   service itself are refused; optional domain blocklist and Google Safe Browsing check.
 

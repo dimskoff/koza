@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Labels and presets belong to the editor. Wire semantics live in the public contract.
+// Labels belong to the editor. Wire semantics live in the public contract.
 import contract from "../../../server/contract.json";
 import { validateRules, RuleError, matchSample } from "../../../server/link-contract";
 import type { FieldId, ActionId, OperatorId, ValueKind, EnumValue, LinkCondition } from "./link-contract.generated";
@@ -93,132 +93,8 @@ export const MAX_RULES = contract.maxRules;
 export const MAX_CONDITIONS = contract.maxConditions;
 
 let seq = 0;
-const uid = () => `${Date.now().toString(36)}${(seq++).toString(36)}`;
+export const draftId = () => Date.now().toString(36) + (seq++).toString(36);
 
-/* datetime-local value for "now + days" */
-function localIn(days: number): string {
-  const d = new Date(Date.now() + days * 86_400_000);
-  d.setSeconds(0, 0);
-  const off = d.getTimezoneOffset() * 60_000;
-  return new Date(d.getTime() - off).toISOString().slice(0, 16);
-}
-
-export function newCondition(field: FieldId = "device"): CondDraft {
-  const meta = FIELDS[field];
-  return {
-    id: uid(),
-    field,
-    op: meta.ops[0].id,
-    value: meta.kind === "enum" ? meta.options![0].id : meta.kind === "date" ? localIn(7) : "",
-    key: field === "param" ? "src" : "",
-  };
-}
-
-export function newRule(partial: Partial<RuleDraft> = {}): RuleDraft {
-  return { id: uid(), when: [], action: "redirect", url: "", password: "", text: "", ...partial };
-}
-
-/* one-click starting points — "rules that make sense" */
-export const PRESETS: { id: string; label: string; desc: string; make: () => RuleDraft }[] = [
-  {
-    id: "ios",
-    label: "iPhone → App Store",
-    desc: "iPhone users go to your app's page",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("os"), value: "ios" }],
-        action: "redirect",
-        url: "https://apps.apple.com/",
-      }),
-  },
-  {
-    id: "android",
-    label: "Android → Google Play",
-    desc: "Android users go to the Play Store",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("os"), value: "android" }],
-        action: "redirect",
-        url: "https://play.google.com/store/apps/",
-      }),
-  },
-  {
-    id: "bots",
-    label: "Block bots",
-    desc: "Crawlers and link previews can't open it",
-    make: () => newRule({ when: [{ ...newCondition("device"), value: "bot" }], action: "block" }),
-  },
-  {
-    id: "vpn",
-    label: "Block VPN",
-    desc: "Visitors behind a VPN or proxy are stopped",
-    make: () =>
-      newRule({
-        when: [newCondition("vpn")],
-        action: "block",
-        text: "Turn off your VPN to open this link.",
-      }),
-  },
-  {
-    id: "country",
-    label: "Only one country",
-    desc: "Everyone outside it is blocked",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("country"), op: "is_not", value: "RU" }],
-        action: "block",
-        text: "This link isn't available in your region.",
-      }),
-  },
-  {
-    id: "limit",
-    label: "First 100 visits",
-    desc: "Block after 100 completed visits",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("visits"), op: "gte", value: "100" }],
-        action: "block",
-        text: "This link has reached its limit.",
-      }),
-  },
-  {
-    id: "expire",
-    label: "Expires in a week",
-    desc: "Stops working on a date you pick",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("date"), op: "after" }],
-        action: "block",
-        text: "This link has expired.",
-      }),
-  },
-  {
-    id: "ab",
-    label: "A/B split 50/50",
-    desc: "Half the visitors go to another page",
-    make: () => newRule({ when: [{ ...newCondition("random"), value: "50" }], action: "redirect" }),
-  },
-  {
-    id: "warn",
-    label: "Warn before leaving",
-    desc: "Show a message with a Continue button",
-    make: () =>
-      newRule({ when: [], action: "notice", text: "You are leaving for an external site. Continue?" }),
-  },
-  {
-    id: "burst",
-    label: "Stop click spam",
-    desc: "Block more than 10 opens per IP per minute",
-    make: () =>
-      newRule({
-        when: [{ ...newCondition("ip_burst"), value: "10" }],
-        action: "block",
-        text: "Too many visits — try again in a minute.",
-      }),
-  },
-];
-
-/* drafts → API payload (server validates again) */
 export function toApiRules(rules: RuleDraft[]) {
   return rules.map((r) => ({
     when: r.when.map((c) => {

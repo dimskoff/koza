@@ -60,15 +60,55 @@ async function main() {
     await open();
     await close.focus();
     await page.keyboard.press("Shift+Tab");
-    assert.ok(await focused(apply), "Shift+Tab stays inside rules");
+    assert.ok(await focused(button("Cancel")), "Shift+Tab stays inside rules with Apply disabled");
     await page.keyboard.press("Tab");
     assert.ok(await focused(close), "Tab wraps to the first interactive control");
 
+    // A fresh editor is visible immediately. There are no templates or values to save.
+    assert.equal(await dialog.getByRole("button", { name: /presets|build your own rule/i }).count(), 0);
+    assert.equal(await field(0, "Condition").inputValue(), "");
+    assert.equal(await field(0, "Action").inputValue(), "");
+    assert.ok(await apply.isDisabled(), "Opening the editor must not create a rule");
+    await page.setViewportSize({ width: 800, height: 700 });
+    await field(0, "Condition").selectOption("visits");
+    await field(0, "Operator").selectOption("gte");
+    await field(0, "Value").fill("100");
+    await button("Add condition").click();
+    await field(0, "Condition").last().selectOption("device");
+    await field(0, "Operator").last().selectOption("is");
+    await field(0, "Value").last().selectOption("desktop");
+    await field(0, "Action").selectOption("block");
+    await field(0, "Block message").fill("This download is at capacity.");
+    assert.ok(await apply.isEnabled());
+    await close.focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await focused(apply), "Shift+Tab wraps to Apply when enabled");
+    await page.keyboard.press("Tab");
+    assert.ok(await focused(close));
+    await button("Done editing").click();
+    await card(0).getByText(/Visits at least 100/).waitFor();
+    await card(0).getByText(/Device is computer/).waitFor();
+    assert.equal(await field(0, "Condition").count(), 0, "Done shows a read-only summary");
+    await button("Edit rule 1").click();
+    assert.equal(await field(0, "Value").first().inputValue(), "100");
+    assert.equal(await field(0, "Value").last().inputValue(), "desktop");
+    await dialog.getByText("Preview sample visitors", { exact: true }).click();
+    await dialog.getByLabel("Prior visits").fill("100");
+    const sampleVisitors = dialog.locator("details ul li");
+    await sampleVisitors.filter({ hasText: "Windows computer" }).getByText("#1: Block access").waitFor();
+    await sampleVisitors.filter({ hasText: "iPhone" }).getByText("Use the original destination.").waitFor();
+    await button("Remove rule 1").click();
+    assert.ok(await apply.isDisabled(), "Removing an unsaved draft must not leave a phantom rule");
+    await close.click();
+    await closed();
+
+    await page.setViewportSize({ width: 320, height: 680 });
+    await open();
     for (const [i, sample] of samples.entries()) {
-      if (i === 0) await dialog.getByRole("button", { name: /build your own rule/ }).click();
-      else await button("Add a rule").click();
+      if (i > 0) await button("Add rule").click();
       await field(i, "Condition").selectOption("param");
-      assert.equal(await field(i, "Parameter name").inputValue(), sample.key);
+      assert.equal(await field(i, "Parameter name").inputValue(), "");
+      await field(i, "Parameter name").fill(sample.key);
       assert.equal(await field(i, "Value").getAttribute("type"), "text");
       assert.ok(await apply.isDisabled(), "Incomplete rule cannot be committed");
       await field(i, "Operator").selectOption(sample.op);
@@ -78,6 +118,7 @@ async function main() {
         await field(i, "Value").fill(sample.value);
         assert.equal(await field(i, "Value").inputValue(), sample.value);
       }
+      await field(i, "Action").selectOption("redirect");
       assert.ok(await apply.isDisabled(), "Missing redirect target cannot be committed");
       await field(i, "Redirect to").fill(targets[i]);
       await dialog.getByText("Preview sample visitors", { exact: true }).waitFor();
@@ -90,11 +131,16 @@ async function main() {
       assert.equal(await preview.locator("li").count(), 3);
       assert.ok((await preview.locator("li").allTextContents()).every((line) => line.includes(targets[i])));
     }
+    await card(1).getByRole("button", { name: "Move rule up" }).click();
+    assert.ok((await card(0).textContent()).includes(samples[1].value), "Moving a rule changes its position");
+    await card(0).getByRole("button", { name: "Move rule down" }).click();
+    assert.ok((await card(0).textContent()).includes(samples[0].value), "Restoring the original order preserves the priority");
     assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), "320px rules dialog overflows");
     await apply.click();
     await closed();
 
     await open();
+    await button("Edit rule 2").click();
     await field(1, "Value").fill(samples[0].value);
     await card(1).getByRole("status").filter({ hasText: /matches first/ }).waitFor();
     assert.ok(await apply.isDisabled(), "Shadowed rule cannot be committed");
@@ -102,7 +148,9 @@ async function main() {
     await page.keyboard.press("Escape");
     await closed();
     await open();
+    await button("Edit rule 2").click();
     assert.equal(await field(1, "Value").inputValue(), samples[1].value);
+    await button("Edit rule 1").click();
     await field(0, "Value").fill("");
     assert.ok(await apply.isDisabled());
     await field(0, "Value").fill(samples[0].value);
@@ -112,6 +160,12 @@ async function main() {
     assert.ok(await field(0, "Notice text").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     assert.ok(await apply.evaluate((el) => el.getBoundingClientRect().bottom <= el.ownerDocument.defaultView.innerHeight));
     await page.setViewportSize({ width: 320, height: 680 });
+    await button("Cancel").click();
+    await closed();
+    await open();
+    await button("Clear all").click();
+    assert.ok(await apply.isEnabled(), "Clearing applied rules can be saved without adding another rule");
+    assert.equal(await field(0, "Condition").inputValue(), "");
     await button("Cancel").click();
     await closed();
     assert.equal(payloads.length, 0, "Only the final explicit submit may create a link");
@@ -145,7 +199,7 @@ async function main() {
     }
     assert.deepEqual([...external], []);
     assert.deepEqual(errors, []);
-    console.log("PASS: " + engine + " 320px rule editor: keyboard, cancel, shadow, text, 001, Unicode, exists, eight live page/API decisions");
+    console.log("PASS: " + engine + " 320/800px manual rules: keyboard, compound rule, edit, order, cancel, clear, shadow, 001, Unicode, exists, eight live page/API decisions");
   } finally {
     await browser.close();
   }
