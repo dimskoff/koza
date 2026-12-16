@@ -125,6 +125,10 @@ async function main() {
     assert.deepEqual(payloads[0].rules.map((r) => r.when[0]), samples);
     const { link } = await result.json();
     assert.equal(link.rules, 4);
+    // Let the history POST and its response settle before leaving the page.
+    // Aborting a pending intercepted request during navigation can surface
+    // as a spurious WebKit access-control error rather than an AbortError.
+    await page.getByRole("region", { name: "Your links, local to this browser" }).getByText(/0 clicks/).waitFor();
     for (const [query, expected] of [["src=tg", targets[0]], ["src=привет", targets[1]],
       ["src=001", targets[2]], ["src=1", targets[3]], ["src", targets[3]], ["src=", targets[3]],
       ["src=001&src=tg", targets[2]], ["unrelated=1", destination]]) {
