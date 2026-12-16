@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MPL-2.0
+"use strict";
+
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const { test } = require("node:test");
+const { on, once } = require("node:events");
+const { randomUUID, createHash } = require("node:crypto");
+const { WebSocket } = require("ws");
+const { startBox } = require("./box-fixture");
+const { createSignaling, chooseLane } = require("../signaling");
+const { CHUNK } = require("../signal-protocol");
+
+async function open(t, url, join) {
+  const socket = new WebSocket(url);
+  const closed = once(socket, "close");
+  const inbox = on(socket, "message", { close: ["close"], signal: AbortSignal.timeout(6000) });
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  const send = (msg) => socket.send(Buffer.isBuffer(msg) ? msg : JSON.stringify(msg));
+  if (join) send(join);
+  async function next(type) {
+    const { value, done } = await inbox.next();
+    assert.equal(done, false, "socket closed while expecting " + type);
+    const [data, binary] = value;
+    if (binary) {
+      assert.equal(type, "binary");
+      return data;
+    }
+    const msg = JSON.parse(data.toString());
+    assert.equal(msg.type, type, "expected " + type + ", received " + (msg.reason || msg.type));
+    return msg;
+  }
+  return { send, next, closed, close: () => socket.close() };
+}
+
+test("a private offer grants independent data lanes; a new lobby does not evict an active pair", async (t) => {
+  const { signal, post, call } = await startBox(t);
+  const password = randomUUID();
+  const file = { name: "sample.bin", size: 3 };
+  const creation = await (await post("box/rooms", { files: [file], password })).json();
+  const { room: { code }, sender_token: token } = creation;
+  const path = "box/rooms/" + code;
+  const unlock = await (await post(path + "/unlock", { password })).json();
+  const lobbyJoin = { type: "join", code, role: "sender", token };
+  const lobby = await open(t, signal, lobbyJoin);
+  assert.equal((await lobby.next("joined")).role, "lobby");
+  const receiver = await open(t, signal, {
+    type: "join", role: "receiver", code, receiverToken: unlock.receiver_token,
+  });
+  const { peer, laneToken } = await receiver.next("joined");
+  assert.ok(laneToken && laneToken !== unlock.receiver_token);
+  assert.equal((await lobby.next("receiver-joined")).peer, peer);
+  const sender = await open(t, signal, { ...lobbyJoin, peer });
+  await sender.next("joined");
+  await sender.next("peer-ready");
+  await receiver.next("peer-joined");
+  const rx = await open(t, signal, { type: "join-lane", role: "receiver", code, lane: 1, peer, laneToken });
+  await rx.next("lane-joined");
+  assert.equal((await sender.next("lane-ready")).lanes, 1);
+  const tx = await open(t, signal, { type: "join-lane", role: "sender", code, lane: 1, peer, token });
+  await tx.next("lane-joined");
+  const replacement = await open(t, signal, lobbyJoin);
+  assert.deepEqual((await replacement.next("joined")).receivers, []);
+  assert.equal((await lobby.next("bye")).reason, "lobby-replaced");
+  await lobby.closed;
+  const view = (await (await call(path)).json()).room;
+  assert.equal(view.sender_online, true);
+  assert.equal(view.receivers, 1);
+  assert.deepEqual(view.files, []);
+
+  const payload = Buffer.from("box");
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x4b4f5a41);
+  const frame = Buffer.concat([header, payload]);
+  const digest = "sha256-v1:" + createHash("sha256").update(payload).digest("hex");
+  // A data lane can win the race with a control socket.
+  tx.send(frame);
+  assert.deepEqual(await rx.next("binary"), frame);
+  sender.send({ type: "xfer", kind: "start", version: 2, i: 0, ...file, chunks: 1, chunkSize: CHUNK });
+  assert.equal((await receiver.next("xfer")).kind, "start");
+  sender.send({ type: "xfer", kind: "end", i: 0, chunks: 1, digest });
+  assert.equal((await receiver.next("xfer")).digest, digest);
+  receiver.send({ type: "xfer", kind: "done", i: 0, bytes: 3, digest });
+  assert.equal((await sender.next("xfer")).kind, "done");
+  const finish = { type: "xfer", kind: "all-done", count: 1, bytes: 3 };
+  sender.send(finish);
+  assert.equal((await receiver.next("xfer")).from, "sender");
+  receiver.send(finish);
+  assert.equal((await sender.next("xfer")).from, "receiver");
+  sender.send({ ...finish, kind: "complete" });
+  assert.equal((await receiver.next("xfer")).kind, "complete");
+
+  const stats = (await (await call("stats")).json());
+  assert.equal(stats.active_lines, 1);
+  const since = stats.transfer_stats.since_start;
+  assert.equal(since.ws_header_bytes, header.length);
+  assert.equal(since.ws_payload_bytes, payload.length);
+  assert.equal(since.receiver_reported_bytes, payload.length);
+  assert.equal(since.ws_lanes[1].bytes, frame.length);
+  const removed = await call(path, { method: "DELETE", headers: { "x-koza-token": token } });
+  assert.equal(removed.status, 200);
+  for (const ws of [replacement, tx, rx, receiver, sender]) {
+    assert.equal((await ws.next("bye")).reason, "room-deleted");
+    await ws.closed;
+  }
+  assert.equal((await (await call("stats")).json()).active_lines, 0);
+});
+
+test("a direct-only room reports its policy and never admits relay lanes", async (t) => {
+  const { signal, post } = await startBox(t);
+  const { room: { code } } = await (await post("box/rooms",
+    { files: [{ name: "notes", size: 5 }], transport: "direct-only" })).json();
+  const receiver = await open(t, signal, { type: "join", role: "receiver", code });
+  const { peer, laneToken, directOnly } = await receiver.next("joined");
+  assert.equal(directOnly, true);
+  const lane = await open(t, signal, { type: "join-lane", role: "receiver", code, lane: 1, peer, laneToken });
+  assert.equal((await lane.next("error")).reason, "relay-disabled");
+  assert.equal((await lane.closed)[0], 1008);
+  receiver.close();
+  await receiver.closed;
+});
+
+test("an idle handshake has a deadline, while a health probe returns its time and closes", async (t) => {
+  const signaling = createSignaling({
+    storageReady: () => true, allowRate: () => true, joinMs: 200,
+    parseRequestUrl: (raw) => new URL(raw, "http://localhost"),
+  });
+  const server = http.createServer().on("upgrade", signaling.upgrade);
+  server.listen(0, "127.0.0.1");
+  t.after(() => { signaling.stop(); server.close(); });
+  await once(server, "listening");
+  const url = "ws://127.0.0.1:" + server.address().port + "/signal";
+  const probe = await open(t, url, { type: "ping", ts: 12 });
+  assert.equal((await probe.next("pong")).ts, 12);
+  assert.equal((await probe.closed)[0], 1000);
+  const idle = await open(t, url);
+  assert.equal((await idle.next("error")).reason, "join-timeout");
+  assert.equal((await idle.closed)[0], 1008);
+  assert.equal(signaling.clients(), 0);
+});
+
+test("lane selection rotates equal queues and avoids a slower lane", () => {
+  const lanes = new Map([1, 2, 3].map((lane) =>
+    [lane, { profile: { lane }, readyState: WebSocket.OPEN, bufferedAmount: 0 }]));
+  const choose = () => chooseLane(lanes).profile.lane;
+  assert.deepEqual([choose(), choose(), choose(), choose()], [1, 2, 3, 1]);
+  lanes.get(2).bufferedAmount = 4096;
+  assert.deepEqual([choose(), choose(), choose()], [3, 1, 3]);
+});

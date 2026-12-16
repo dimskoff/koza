@@ -20,7 +20,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const util = require("node:util");
-const { WebSocketServer } = require("ws");
+const { createSignaling } = require("./signaling");
 const { createLimits, createWorkQueue } = require("./limits");
 const { createRooms } = require("./rooms");
 const { createStreamRelay } = require("./streams");
@@ -57,7 +57,6 @@ const DEFAULT_PROTO = HOST.startsWith("localhost") || HOST.startsWith("127.") ? 
 const FIXED_BASE = env("KOZA_BASE_URL", `${DEFAULT_PROTO}://${HOST}`).replace(/\/+$/, "");
 const BOX_BASE = env("KOZA_BOX_URL", `${DEFAULT_PROTO}://${BOX_HOST}`).replace(/\/+$/, "");
 const ROOM_TTL_MS = numEnv("KOZA_ROOM_TTL_MS", 60 * 60 * 1000) || 60 * 60 * 1000;
-const MAX_LANES_PER_ROLE = 8;
 
 /* How many reverse proxies sit in front of this process and append to
  * X-Forwarded-For (Traefik/Caddy = 1). 0 = ignore the header entirely. */
@@ -443,101 +442,6 @@ function authorized(req) {
   return safeEqual(String(key), ADMIN_KEY);
 }
 
-/* ── active signaling lines & direct HTTP stream pipes ──────────────── */
-/* One room can feed several receivers. Every receiver gets its own 1:1
- * sub-line keyed `${code}/${peer}` (sender session ⇄ that receiver), so all
- * 1:1 logic below stays untouched. The sender's tab also holds a "lobby"
- * socket per room that is told when receivers join or leave. */
-const lines = new Map(); // `${code}/${peer}` → { sender, receiver, senderLanes, receiverLanes, bytesRelayed }
-const lobbies = new Map(); // code → sender lobby ws
-const MAX_RECEIVERS_PER_ROOM = 8;
-const PEER_RE = /^[a-z0-9]{6,16}$/;
-const lineKey = (code, peer) => `${code}/${peer}`;
-const roomOfKey = (key) => String(key).split("/")[0];
-
-function subLinesOf(code) {
-  const out = [];
-  for (const [key, line] of lines) if (roomOfKey(key) === code) out.push([key, line]);
-  return out;
-}
-
-function receiverCount(code) {
-  return subLinesOf(code).filter(([, l]) => l.receiver && l.receiver.readyState === 1).length;
-}
-
-function newPeerId() {
-  return crypto.randomBytes(6).toString("hex");
-}
-
-function sendWs(ws, obj) {
-  if (ws && ws.readyState === 1 /* OPEN */) {
-    try {
-      ws.send(JSON.stringify(obj));
-    } catch {
-      /* ignore failed write */
-    }
-  }
-}
-
-function clearWsPause(ws) {
-  if (!ws) return;
-  if (ws._pauseTimer) {
-    clearInterval(ws._pauseTimer);
-    ws._pauseTimer = null;
-  }
-  if (ws._pauseTimeout) {
-    clearTimeout(ws._pauseTimeout);
-    ws._pauseTimeout = null;
-  }
-  try {
-    if (ws._socket && ws._socket.isPaused()) {
-      ws._socket.resume();
-    }
-  } catch {}
-}
-
-/* close a whole room: every receiver sub-line + the sender lobby */
-function closeLine(code, reason = "room-closed") {
-  const room = roomOfKey(code);
-  streams.closeRoom(room, reason);
-  for (const [key] of subLinesOf(room)) closeSubLine(key, reason);
-  const lobby = lobbies.get(room);
-  if (lobby) {
-    lobbies.delete(room);
-    lobby.profile = null;
-    sendWs(lobby, { type: "bye", reason });
-    try {
-      lobby.close();
-    } catch {}
-  }
-}
-
-function closeSubLine(code, reason) {
-  const line = lines.get(code);
-  if (!line) return;
-  const hadBytes = (line.bytesRelayed || 0) > 0;
-  lines.delete(code);
-  const allPeers = new Set([
-    line.sender,
-    line.receiver,
-    ...(line.senderLanes || []),
-    ...(line.receiverLanes || []),
-  ]);
-  for (const peer of allPeers) {
-    if (peer) {
-      clearWsPause(peer);
-      peer.profile = null;
-      if (peer.readyState === 1) {
-        sendWs(peer, { type: "bye", reason });
-        try {
-          peer.close();
-        } catch {}
-      }
-    }
-  }
-  if (hadBytes) saveDb();
-}
-
 /* ── wire shapes ────────────────────────────────────────────────────── */
 function publicLink(l, origin, includeProtectedUrl = false) {
   const isLocked = Boolean(l.password);
@@ -616,13 +520,13 @@ async function resolveLink(link, req, extra = {}) {
 }
 
 const rooms = createRooms({
-  getRooms: () => db.rooms, createRoom, deleteRoom, closeRoom: closeLine,
+  getRooms: () => db.rooms, createRoom, deleteRoom,
+  closeRoom(code, reason) {
+    streams.closeRoom(code, reason);
+    signaling.closeRoom(code, reason);
+  },
   describe(code) {
-    return {
-      senderOnline: lobbies.get(code)?.readyState === 1,
-      receivers: receiverCount(code),
-      bytesRelayed: relayMetrics.bytesFor(db.rooms[code]) + subLinesOf(code).reduce((sum, [, line]) => sum + line.bytesRelayed, 0),
-    };
+    return { ...signaling.describe(code), bytesRelayed: relayMetrics.bytesFor(db.rooms[code]) };
   },
   allowRate, config: contract,
   ttl: ROOM_TTL_MS, origin: boxOriginOf(), hashPass, verifyPass, newSalt, safeEqual,
@@ -688,13 +592,6 @@ const server = http.createServer(async (req, res) => {
       const activeRoomsCount = Object.keys(db.rooms).length;
       const mem = process.memoryUsage();
 
-      let activePairedLines = 0;
-      for (const l of lines.values()) {
-        if (l.sender?.readyState === 1 && l.receiver?.readyState === 1) {
-          activePairedLines += 1;
-        }
-      }
-
       const storageOk = storageReady();
       const stats = {
         status: storageOk ? "operational" : "degraded",
@@ -707,7 +604,7 @@ const server = http.createServer(async (req, res) => {
         total_clicks: totals?.clicks ?? null,
         rooms_count: activeRoomsCount,
         rooms: activeRoomsCount,
-        active_lines: activePairedLines,
+        active_lines: signaling.pairedCount(),
         uptime_seconds: Math.floor(process.uptime()),
         memory_mb: Math.round(mem.rss / 1024 / 1024),
         memory: {
@@ -718,15 +615,15 @@ const server = http.createServer(async (req, res) => {
         cpu_cores: os.cpus()?.length || 1,
         load_avg: os.loadavg().map((n) => Number(n.toFixed(2))),
         turn_enabled: Boolean(TURN_SECRET),
-        ws_clients: wss.clients ? wss.clients.size : 0,
+        ws_clients: signaling.clients(),
         transfer_stats: relayMetrics.snapshot(),
         /* Only facts this process can actually observe. If it answers, the
          * HTTP API and the WebSocket server (same process) are up. */
         services: {
           http_api: { ok: true, status: "operational", label: "Redirects & room registry" },
           ws_signaling: {
-            ok: wsServerListening,
-            status: wsServerListening ? "operational" : "down",
+            ok: wsServerListening && storageOk,
+            status: wsServerListening && storageOk ? "operational" : "down",
             label: "WebRTC signaling & WebSocket relay",
           },
           turn_ice: {
@@ -979,347 +876,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-/* ── websocket signaling + binary turbo relay ───────────────────────── */
-const wss = new WebSocketServer({
-  noServer: true,
-  maxPayload: 16 * 1024 * 1024, // 16 MiB binary chunks supported
-  perMessageDeflate: false, // disable zlib compression overhead for raw binary speed
+const signaling = createSignaling({
+  rooms, allowRate, safeEqual, verifyPass, relayMetrics, saveDb, storageReady, parseRequestUrl,
 });
-
-async function joinLine(ws, msg) {
-  /* brute-force guard for room passwords / sender tokens over the socket */
-  if (!allowRate(ws._req, "ws-join", 200, 60_000)) {
-    sendWs(ws, { type: "error", reason: "rate-limited" });
-    try {
-      ws.close(1008, "rate-limited");
-    } catch {}
-    return;
-  }
-  const code = String(msg.code || "").toUpperCase();
-  const role = msg.role === "sender" ? "sender" : msg.role === "receiver" ? "receiver" : null;
-  const isLane = msg.type === "join-lane" || Boolean(msg.lane);
-  if (!role || !/^[A-Z0-9]{4,12}$/.test(code)) {
-    return sendWs(ws, { type: "error", reason: "bad-join" });
-  }
-
-  const room = rooms.getLiveRoom(code);
-  if (!room || !room.files.length) {
-    return sendWs(ws, { type: "error", reason: "no-room" });
-  }
-
-  if (role === "sender") {
-    if (!safeEqual(room.senderToken, String(msg.token || ""))) {
-      return sendWs(ws, { type: "error", reason: "wrong-token" });
-    }
-  } else if (room.password && !rooms.takeGrant(room, msg.receiverToken) && !(await verifyPass(room.password, String(msg.password ?? "")))) {
-    return sendWs(ws, { type: "error", reason: "wrong-password" });
-  }
-
-  /* scrypt is async: the socket may have closed meanwhile (leaveLine already
-   * ran with no profile), or the room may have been deleted / expired. A
-   * closed socket registered here would linger in the line forever. */
-  if (ws.readyState !== 1 || ws.profile) return;
-  if (rooms.getLiveRoom(code) !== room) {
-    return sendWs(ws, { type: "error", reason: "no-room" });
-  }
-
-  /* ── sender lobby: the sender's tab, told about every receiver ── */
-  if (role === "sender" && !isLane && !msg.peer) {
-    const prev = lobbies.get(code);
-    if (prev && prev !== ws) {
-      prev.profile = null;
-      try {
-        prev.terminate();
-      } catch {}
-    }
-    lobbies.set(code, ws);
-    ws.profile = { code, role: "lobby", isLane: false };
-    /* receivers that showed up before the sender (re)connected */
-    const waiting = subLinesOf(code)
-      .filter(([, l]) => l.receiver && l.receiver.readyState === 1)
-      .map(([key]) => key.split("/")[1]);
-    sendWs(ws, { type: "joined", role: "lobby", receivers: waiting });
-    return;
-  }
-
-  /* ── which receiver sub-line does this socket belong to? ── */
-  let peer = typeof msg.peer === "string" ? msg.peer.toLowerCase() : "";
-  if (role === "receiver" && !isLane && !peer) {
-    if (receiverCount(code) >= MAX_RECEIVERS_PER_ROOM) {
-      return sendWs(ws, { type: "error", reason: "room-full" });
-    }
-    peer = newPeerId();
-  }
-  if (!PEER_RE.test(peer)) return sendWs(ws, { type: "error", reason: "bad-join" });
-  const key = lineKey(code, peer);
-  /* lanes and sender sessions may only attach to a receiver that exists */
-  if ((isLane || role === "sender") && !lines.has(key)) {
-    return sendWs(ws, { type: "error", reason: "no-peer" });
-  }
-
-  let line = lines.get(key);
-  if (!line) {
-    line = {
-      sender: null,
-      receiver: null,
-      senderLanes: new Set(),
-      receiverLanes: new Set(),
-      bytesRelayed: 0,
-    };
-    lines.set(key, line);
-  }
-
-  if (isLane) {
-    const laneSet = role === "sender" ? line.senderLanes : line.receiverLanes;
-    if (laneSet.size >= MAX_LANES_PER_ROLE) {
-      return sendWs(ws, { type: "error", reason: "too-many-lanes" });
-    }
-    laneSet.add(ws);
-    ws.profile = { code: key, role, isLane: true };
-    sendWs(ws, { type: "lane-joined", role, lanes: laneSet.size });
-    if (role === "receiver" && line.sender && line.sender.readyState === 1) {
-      sendWs(line.sender, { type: "lane-ready", lanes: laneSet.size });
-    }
-    return;
-  }
-
-  if (line[role] && line[role] !== ws) {
-    try {
-      clearWsPause(line[role]);
-      line[role].profile = null;
-      line[role].terminate();
-    } catch {
-      /* replacing a stale peer */
-    }
-    /* Drop only lanes opened BEFORE this primary socket connected: a client
-     * opens its primary first and its lanes after, so fresh lanes (which can
-     * finish the async password check before the primary does) survive.
-     * Previously every lane was killed, breaking turbo on reconnect. */
-    const staleLanes = role === "sender" ? line.senderLanes : line.receiverLanes;
-    if (staleLanes) {
-      for (const lws of [...staleLanes]) {
-        if ((lws._seq || 0) > (ws._seq || 0)) continue;
-        staleLanes.delete(lws);
-        try {
-          clearWsPause(lws);
-          lws.profile = null;
-          lws.terminate();
-        } catch {}
-      }
-    }
-  }
-  line[role] = ws;
-  ws.profile = { code: key, role, isLane: false };
-
-  const other = role === "sender" ? line.receiver : line.sender;
-  const isPeerOnline = Boolean(other && other.readyState === 1);
-  sendWs(ws, { type: "joined", role, peer, peers: isPeerOnline ? 2 : 1 });
-  if (role === "receiver") sendWs(lobbies.get(code), { type: "receiver-joined", peer });
-  if (isPeerOnline) {
-    sendWs(other, { type: "peer-joined", role });
-    if (role === "sender") {
-      sendWs(ws, { type: "peer-ready" });
-    }
-  }
-}
-
-function leaveLine(ws) {
-  clearWsPause(ws);
-  const p = ws.profile;
-  if (!p) return;
-  ws.profile = null;
-  if (p.role === "lobby") {
-    if (lobbies.get(p.code) === ws) lobbies.delete(p.code);
-    return;
-  }
-  const line = lines.get(p.code);
-  if (!line) return;
-  if (!p.isLane && p.role === "receiver" && line.receiver === ws) {
-    const [room, peer] = String(p.code).split("/");
-    sendWs(lobbies.get(room), { type: "receiver-left", peer });
-  }
-  if (p.isLane) {
-    line.senderLanes?.delete(ws);
-    line.receiverLanes?.delete(ws);
-    /* a line that only ever had lanes (primary never joined) was never freed */
-    if (
-      !line.sender &&
-      !line.receiver &&
-      !line.senderLanes?.size &&
-      !line.receiverLanes?.size &&
-      lines.get(p.code) === line
-    ) {
-      lines.delete(p.code);
-      if ((line.bytesRelayed || 0) > 0) saveDb();
-    }
-    return;
-  }
-  if (line[p.role] === ws) line[p.role] = null;
-  const other = p.role === "sender" ? line.receiver : line.sender;
-  if (other && other.readyState === 1) sendWs(other, { type: "peer-left" });
-  if (!line.sender && !line.receiver) {
-    const hadBytes = (line.bytesRelayed || 0) > 0;
-    for (const lws of [...(line.senderLanes || []), ...(line.receiverLanes || [])]) {
-      try {
-        clearWsPause(lws);
-        lws.profile = null;
-        lws.close();
-      } catch {}
-    }
-    if (lines.get(p.code) === line) lines.delete(p.code);
-    if (hadBytes) saveDb();
-  }
-}
-
-let wsSeq = 0;
-
-wss.on("connection", (ws, req) => {
-  ws._seq = ++wsSeq; /* connection order, used to tell stale lanes from fresh ones */
-  ws.isAlive = true;
-  ws.profile = null;
-  ws._req = { headers: req?.headers || {}, socket: req?.socket };
-  ws._pauseTimer = null;
-  ws._pauseTimeout = null;
-  req?.socket?.setNoDelay?.(true);
-
-  ws.on("pong", () => {
-    ws.isAlive = true;
-  });
-
-  ws.on("message", (data, isBinary) => {
-    ws.isAlive = true;
-
-    /* ── Zero-Copy Multi-Lane Binary Turbo Relay ── */
-    if (isBinary) {
-      const p = ws.profile;
-      if (!p) return;
-      const line = lines.get(p.code);
-      if (!line) return;
-
-      /* Pick the least-buffered receiver lane (or fall back to primary socket) */
-      const targetPool = p.role === "sender" ? line.receiverLanes : line.senderLanes;
-      let peer = null;
-      let minBuf = Infinity;
-      if (targetPool && targetPool.size > 0) {
-        for (const candidate of targetPool) {
-          if (candidate.readyState === 1 && candidate.bufferedAmount < minBuf) {
-            minBuf = candidate.bufferedAmount;
-            peer = candidate;
-          }
-        }
-      }
-      if (!peer) {
-        const primary = p.role === "sender" ? line.receiver : line.sender;
-        if (primary && primary.readyState === 1) peer = primary;
-      }
-
-      if (peer && peer.readyState === 1) {
-        const len = data.byteLength || data.length || 0;
-        line.bytesRelayed = (line.bytesRelayed || 0) + len;
-        telemetry.totalBytesRelayed += len;
-        telemetry.totalFramesRelayed += 1;
-
-        /* Socket-level backpressure guard with safe cleanup & max timeout */
-        if (
-          peer.bufferedAmount > 8 * 1024 * 1024 &&
-          ws._socket &&
-          !ws._socket.isPaused() &&
-          !ws._pauseTimer
-        ) {
-          try {
-            ws._socket.pause();
-            ws._pauseTimer = setInterval(() => {
-              if (
-                ws.readyState !== 1 ||
-                peer.readyState !== 1 ||
-                peer.bufferedAmount < 3 * 1024 * 1024
-              ) {
-                clearWsPause(ws);
-              }
-            }, 12);
-            ws._pauseTimeout = setTimeout(() => clearWsPause(ws), 2000);
-          } catch {
-            clearWsPause(ws);
-          }
-        }
-
-        peer.send(data, { binary: true });
-      }
-      return;
-    }
-
-    /* ── JSON Signaling & Control Frames ── */
-    let msg;
-    try {
-      msg = JSON.parse(data.toString());
-    } catch {
-      return;
-    }
-
-    if (!ws.profile) {
-      if (msg && (msg.type === "join" || msg.type === "join-lane")) {
-        void joinLine(ws, msg).catch(() => {
-          sendWs(ws, { type: "error", reason: "service-busy" });
-          ws.close(1013, "service-busy");
-        });
-      } else {
-        sendWs(ws, { type: "error", reason: "join first" });
-      }
-      return;
-    }
-
-    if (msg && msg.type === "ping") {
-      return sendWs(ws, { type: "pong", ts: msg.ts });
-    }
-
-    if (msg && typeof msg.type === "string" && msg.type !== "join" && msg.type !== "join-lane") {
-      const line = lines.get(ws.profile.code);
-      if (!line) return;
-      const peer = ws.profile.role === "sender" ? line.receiver : line.sender;
-      if (peer && peer.readyState === 1) {
-        msg.from = ws.profile.role;
-        sendWs(peer, msg);
-      }
-    }
-  });
-
-  ws.on("close", () => leaveLine(ws));
-  ws.on("error", () => {
-    clearWsPause(ws);
-    try {
-      ws.terminate();
-    } catch {}
-    leaveLine(ws);
-  });
-});
-
-/* keepalive ping */
-setInterval(() => {
-  for (const ws of wss.clients) {
-    if (ws.isAlive === false) {
-      clearWsPause(ws);
-      ws.terminate();
-      continue;
-    }
-    ws.isAlive = false;
-    try {
-      ws.ping();
-    } catch {}
-  }
-}, 25_000).unref();
-
-server.on("upgrade", (req, socket, head) => {
-  const url = parseRequestUrl(req.url);
-  /* a client resetting mid-handshake must not raise an unhandled 'error' */
-  socket.on("error", () => {});
-  if (!storageReady() || !url || url.pathname.replace(/\/+$/, "") !== "/signal") return socket.destroy();
-  if (!allowRate(req, "ws-connect", 240, 60_000)) {
-    socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
-    return socket.destroy();
-  }
-  socket.setNoDelay(true);
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
-});
+server.on("upgrade", signaling.upgrade);
 
 /* ── boot ───────────────────────────────────────────────────────────── */
 loadDb();
@@ -1348,7 +908,7 @@ function shutdown() {
     }
     if (telemetry.lastPersistError) process.exitCode = 1;
   });
-  for (const ws of wss.clients) ws.terminate();
+  signaling.stop();
   setTimeout(() => server.closeAllConnections(), 5000).unref();
 }
 process.on("SIGTERM", shutdown);
