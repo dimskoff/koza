@@ -1,191 +1,148 @@
-/* E2E box.koza.click: два headless-браузера, реальная P2P-передача файла
-   через прод (signaling wss://box.koza.click/signal, байты — RTCDataChannel).
-
-   Проверяет:
-     1. комната создаётся, инвайт-линк живёт, /r/<code> отдаёт offer
-     2. пароль проверяется сервером при join
-     3. файл доходит БИТ-В-БИТ (sha256 отправленного == sha256 принятого)
-     4. канал зашифрован: getStats → dtlsCipher/srtpState (DTLS обязателен
-        в WebRTC — даже signaling-сервер байты не видит)
-     5. соединение прямое: candidate pair host↔host, объём байтов идёт
-        через пару, а не через сервер
-
-   Запуск:  node scripts/e2e-box-prod.js   (из /home/z/my-project) */
+// SPDX-License-Identifier: MPL-2.0
+// Starts no remote requests. Run npm run build && npm run test:browser to provision the fixture.
+const assert = require("node:assert/strict");
+const { createHash, randomBytes } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright");
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+const { testOrigin } = require("./test-support");
+const verifyRoute = require("./verify-route");
 
-const BASE = process.env.E2E_BASE || "https://box.koza.click";
-const FILE_BYTES = 6 * 1024 * 1024; // 6 MB — заметный объём для замера скорости
+async function main() {
+  if (!process.env.E2E_BASE || !process.env.KOZA_HTTP) {
+    throw new Error("Specify loopback E2E_BASE and KOZA_HTTP, or run npm run test:browser");
+  }
+  const base = testOrigin(process.env.E2E_BASE);
+  const api = testOrigin(process.env.KOZA_HTTP);
+  const site = testOrigin(process.env.E2E_WEB_ORIGIN || base);
+  const mode = process.env.E2E_MODE || "relay";
+  assert.ok(["relay", "direct"].includes(mode), "E2E_MODE must be relay or direct");
+  const payload = randomBytes(6 * 1024 * 1024);
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const filename = "koza-test.bin";
+  const password = randomBytes(12).toString("hex");
+  const external = new Set();
+  const errors = [];
+  let sent = 0;
+  let received = 0;
+  let code;
+  let token;
 
-/* инструментировка: ловим каждый RTCPeerConnection в window.__pcs */
-const PC_HOOK = `
-  (() => {
-    const Orig = window.RTCPeerConnection;
-    window.__pcs = [];
-    window.RTCPeerConnection = function (...args) {
-      const pc = new Orig(...args);
-      window.__pcs.push(pc);
-      return pc;
-    };
-    window.RTCPeerConnection.prototype = Orig.prototype;
-  })();
-`;
-
-/* снимок шифрования и маршрута из webrtc-stats (выполняется в браузере) */
-const GRAB_STATS = () => {
-  const run = async () => {
-    const out = [];
-    for (const pc of window.__pcs || []) {
-      if (pc.connectionState !== "connected") continue;
-      const rec = { conn: pc.connectionState, pair: {} };
-      const rep = await pc.getStats();
-      let pairIds = null;
-      rep.forEach((s) => {
-        if (s.type === "transport") {
-          rec.dtlsCipher = s.dtlsCipher;
-          rec.dtlsState = s.dtlsState;
-          rec.srtpCipher = s.srtpCipher;
-        }
-        if (s.type === "candidate-pair" && s.state === "succeeded" && (s.selected || s.nominated)) {
-          pairIds = s;
-        }
-        if (s.type === "local-candidate" && pairIds && s.id === pairIds.localCandidateId) {
-          rec.pair.local = { addr: s.address || s.ip, port: s.port, type: s.candidateType, proto: s.protocol };
-        }
-        if (s.type === "remote-candidate" && pairIds && s.id === pairIds.remoteCandidateId) {
-          rec.pair.remote = { addr: s.address || s.ip, port: s.port, type: s.candidateType, proto: s.protocol };
-        }
-        if (s.type === "candidate-pair" && pairIds && s.id === pairIds.id) {
-          rec.pair.bytesSent = s.bytesSent;
-          rec.pair.bytesReceived = s.bytesReceived;
-          rec.pair.rttMs = s.currentRoundTripTime != null ? Math.round(s.currentRoundTripTime * 1000) : null;
-        }
-      });
-      out.push(rec);
-    }
-    return out;
-  };
-  return run();
-};
-
-(async () => {
-  const t0 = Date.now();
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "koza-box-e2e-"));
-  const srcFile = path.join(tmp, "koza-e2e-payload.bin");
-  const payload = crypto.randomBytes(FILE_BYTES);
-  fs.writeFileSync(srcFile, payload);
-  const shaSrc = crypto.createHash("sha256").update(payload).digest("hex");
-  console.log(`[payload] ${FILE_BYTES} bytes · sha256 ${shaSrc.slice(0, 16)}…`);
-
-  const browser = await chromium.launch({
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-features=WebRtcHideLocalIpsWithMdns",
-    ],
-  });
-
-  const wire = (page, tag) => {
-    page.on("console", (m) => {
-      if (m.type() === "error") console.log(`[${tag} err]`, m.text().slice(0, 200));
-    });
-    page.on("pageerror", (e) => console.log(`[${tag} pageerror]`, String(e).slice(0, 200)));
-    page.on("response", (r) => {
-      if (r.status() >= 400) console.log(`[${tag}] HTTP ${r.status()} ${r.url().slice(0, 130)}`);
-    });
-  };
-
-  /* ── sender ── */
-  const ctxA = await browser.newContext({ acceptDownloads: true });
-  await ctxA.addInitScript(PC_HOOK);
-  const sender = await ctxA.newPage();
-  wire(sender, "sender");
-  await sender.goto(`${BASE}/box`, { waitUntil: "domcontentloaded", timeout: 30000 });
-  await sender.waitForSelector("text=Drop files here", { timeout: 20000 });
-  console.log("[sender] /box open — ok");
-
-  await sender.setInputFiles('input[type="file"]', srcFile);
-  await sender.waitForSelector('input[aria-label="Optional room password"]', { timeout: 15000 });
-  await sender.fill('input[aria-label="Optional room password"]', "1234");
-  await sender.click("text=Open direct line");
-  await sender.waitForSelector("text=searching for a peer", { timeout: 20000 });
-  console.log("[sender] room opened, searching — ok");
-
-  const invText = await sender.locator('button[title="Tap to copy"]').first().textContent();
-  const code = (invText || "").match(/\/r\/\s*([A-Z0-9]{4,8})/i)?.[1];
-  if (!code) throw new Error(`invite code not found in: ${(invText || "").slice(0, 100)}`);
-  console.log("[sender] room code:", code, `(+${Math.round((Date.now() - t0) / 1000)}s)`);
-
-  /* ── receiver ── */
-  const ctxB = await browser.newContext({ acceptDownloads: true });
-  await ctxB.addInitScript(PC_HOOK);
-  const receiver = await ctxB.newPage();
-  wire(receiver, "receiver");
-  await receiver.goto(`${BASE}/r/${code}`, { waitUntil: "domcontentloaded", timeout: 30000 });
-  await receiver.waitForSelector("text=Unlock the line", { timeout: 20000 });
-  console.log("[receiver] offer + password gate — ok");
-
-  await receiver.fill('input[aria-label="Line password"]', "1234");
-  const dlPromise = receiver.waitForEvent("download", { timeout: 120000 });
-  const unlockAt = Date.now();
-  await receiver.click("text=Unlock the line");
-
-  await sender.waitForSelector("text=moving bytes", { timeout: 30000 });
-  const movingAt = Date.now();
-  console.log(`[sender] handshake done, moving bytes (+${movingAt - unlockAt}ms since unlock)`);
-
-  await receiver.waitForSelector("text=receiving", { timeout: 30000 });
-  console.log("[receiver] receiving — ok");
-
-  /* ── финал на обеих сторонах ── */
-  await sender.waitForSelector("text=delivered", { timeout: 120000 });
-  const senderDoneAt = Date.now();
-  await receiver.waitForSelector("text=delivered", { timeout: 120000 });
-  const transferMs = senderDoneAt - movingAt;
-  console.log("[both] delivered — ok");
-
-  /* ── целостность ── */
-  const dl = await dlPromise;
-  const got = path.join(tmp, "got.bin");
-  await dl.saveAs(got);
-  const gotBuf = fs.readFileSync(got);
-  const shaGot = crypto.createHash("sha256").update(gotBuf).digest("hex");
-  const intact = gotBuf.length === FILE_BYTES && shaGot === shaSrc;
-  console.log(
-    `[integrity] got ${gotBuf.length}/${FILE_BYTES} bytes · sha256 ${shaGot.slice(0, 16)}… — ${intact ? "MATCH ✓" : "MISMATCH ✗"}`,
-  );
-  console.log(
-    `[throughput] ${(FILE_BYTES / 1024 / 1024).toFixed(1)} MB in ${(transferMs / 1000).toFixed(1)}s → ${(FILE_BYTES / 1024 / 1024 / (transferMs / 1000)).toFixed(1)} MB/s`,
-  );
-
-  /* ── доказательства шифрования и прямого маршрута ── */
-  for (const [page, tag] of [[sender, "sender"], [receiver, "receiver"]]) {
-    const stats = await page.evaluate(GRAB_STATS);
-    for (const s of stats) {
-      console.log(
-        `[${tag} webrtc] conn=${s.conn} dtls=${s.dtlsCipher} dtlsState=${s.dtlsState} srtp=${s.srtpCipher ?? "n/a (datachannel)"}`,
-      );
-      console.log(
-        `[${tag} route] local ${s.pair.local?.addr}:${s.pair.local?.port} (${s.pair.local?.type}/${s.pair.local?.proto}) ↔ remote ${s.pair.remote?.addr}:${s.pair.remote?.port} (${s.pair.remote?.type}/${s.pair.remote?.proto}) · bytesSent=${s.pair.bytesSent} bytesReceived=${s.pair.bytesReceived} rtt=${s.pair.rttMs}ms`,
-      );
-    }
+  async function stats() {
+    const res = await fetch(api + "/api/v1/stats", { redirect: "error", signal: AbortSignal.timeout(5000) });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    return { sockets: data.ws_clients, payload: data.transfer_stats.since_start.ws_payload_bytes };
   }
 
-  /* что показывает UI (скорость/сводка) */
-  const doneText = (await sender.innerText("body")).replace(/\s+/g, " ");
-  const speedHit = doneText.match(/[\d.]+\s?(MB|KB)\/s/);
-  if (speedHit) console.log(`[ui speed] ${speedHit[0]}`);
+  const before = await stats();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  try {
+    async function createPage(role) {
+      const context = await browser.newContext({ acceptDownloads: true, reducedMotion: "reduce" });
+      await context.route("**/*", (route) => {
+        const url = new URL(route.request().url());
+        if (!["http:", "https:"].includes(url.protocol) || [api, base, site].includes(url.origin)) return route.continue();
+        external.add(url.origin);
+        return route.abort();
+      });
+      if (mode === "relay") {
+        await context.addInitScript(() => { globalThis.RTCPeerConnection = undefined; });
+      }
+      const page = await context.newPage();
+      page.setDefaultTimeout(20_000);
+      page.on("pageerror", (e) => errors.push(role + ": " + e.message));
+      page.on("dialog", (dialog) => dialog.accept());
+      page.on("websocket", (socket) => {
+        socket.on(role === "sender" ? "framesent" : "framereceived", ({ payload: frame }) => {
+          if (!Buffer.isBuffer(frame)) return;
+          if (frame.length < 12 || frame.readUInt32LE(0) !== 0x4b4f5a41) {
+            errors.push(role + ": unexpected binary frame");
+            return;
+          }
+          if (role === "sender") sent += frame.length - 12;
+          else received += frame.length - 12;
+        });
+      });
+      return page;
+    }
 
-  await sender.screenshot({ path: "/tmp/kz-prod-sender-done.png" });
-  await receiver.screenshot({ path: "/tmp/kz-prod-receiver-done.png" });
+    const sender = await createPage("sender");
+    const receiver = await createPage("receiver");
+    await sender.goto(base + "/", { waitUntil: "domcontentloaded" });
+    await sender.getByTestId("box-files").setInputFiles({ name: filename, mimeType: "application/octet-stream", buffer: payload });
+    await sender.getByTestId("box-password-toggle").click();
+    await sender.getByTestId("box-password").fill(password);
+    if (mode === "direct") await sender.getByTestId("box-direct-only").check();
+    const [created] = await Promise.all([
+      sender.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/v1/box/rooms" && response.request().method() === "POST"),
+      sender.getByTestId("box-create").click(),
+    ]);
+    assert.equal(created.status(), 201);
+    const result = await created.json();
+    token = result.sender_token;
+    code = result.room.code;
+    assert.equal(result.room.password, true);
+    assert.equal(result.room.transport, mode === "direct" ? "direct-only" : "auto");
+    assert.match(code, /^[A-Z0-9]{6}$/);
+    const invite = sender.getByTestId("box-code");
+    await invite.waitFor();
+    assert.ok((await invite.getAttribute("data-code") || await invite.textContent()).includes(code));
+    const roomUrl = api + "/api/v1/box/rooms/" + code;
+    const locked = await (await fetch(roomUrl, { redirect: "error", signal: AbortSignal.timeout(5000) })).json();
+    assert.deepEqual(locked.room.files, []);
 
-  await browser.close();
-  console.log(intact ? "E2E PASS" : "E2E FAIL");
-  process.exitCode = intact ? 0 : 1;
-})().catch((e) => {
-  console.error("E2E ERROR:", e.message);
-  process.exit(1);
-});
+    await receiver.goto(base + "/r/" + code, { waitUntil: "domcontentloaded" });
+    await receiver.getByTestId("box-password").fill(password);
+    await receiver.getByTestId("box-unlock").click();
+    await receiver.getByText(filename, { exact: true }).first().waitFor();
+    const [download] = await Promise.all([
+      receiver.waitForEvent("download", { timeout: 60_000 }),
+      receiver.getByTestId("box-receive").click(),
+    ]);
+    assert.equal(download.suggestedFilename(), filename);
+    const hash = createHash("sha256");
+    let bytes = 0;
+    for await (const chunk of await download.createReadStream()) {
+      hash.update(chunk);
+      bytes += chunk.length;
+    }
+    assert.equal(bytes, payload.length);
+    assert.equal(hash.digest("hex"), digest);
+    await receiver.getByTestId("box-verified").first().waitFor();
+    const badge = receiver.getByTestId("transport-badge").first();
+    await badge.waitFor();
+    const traffic = await badge.evaluate(({ dataset: d }) => ({
+      transport: d.transport, direct: Number(d.direct), turn: Number(d.turn),
+      ws: Number(d.ws), unknown: Number(d.unknown),
+    }));
+    const relayed = (await stats()).payload - before.payload;
+    verifyRoute({ mode, traffic, bytes, sent, received, relayed });
+    const [closed] = await Promise.all([
+      sender.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/v1/box/rooms/" + code && response.request().method() === "DELETE"),
+      sender.getByTestId("box-close").click(),
+    ]);
+    assert.equal(closed.status(), 200);
+    token = undefined;
+    const missing = await fetch(roomUrl, { redirect: "error", signal: AbortSignal.timeout(5000) });
+    assert.equal(missing.status, 404);
+    await missing.body?.cancel();
+    const deadline = Date.now() + 5000;
+    while ((await stats()).sockets > before.sockets && Date.now() < deadline) await delay(50);
+    assert.equal((await stats()).sockets, before.sockets);
+    assert.deepEqual(errors, []);
+    assert.deepEqual([...external], [], "Offline profile tried to contact an external service");
+    console.log("Browser PASS:", mode, bytes, "bytes, SHA-256 verified, relay payload:", relayed, "bytes, room and sockets closed");
+  } finally {
+    await browser.close();
+    if (token && code) {
+      const res = await fetch(api + "/api/v1/box/rooms/" + code, {
+        method: "DELETE", redirect: "error", headers: { "x-koza-token": token }, signal: AbortSignal.timeout(5000),
+      });
+      await res.body?.cancel();
+    }
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });
