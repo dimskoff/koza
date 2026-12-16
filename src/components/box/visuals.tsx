@@ -9,13 +9,9 @@ import {
   Fingerprint,
   Image as ImageIcon,
   Music,
-  Radio,
 } from "lucide-react";
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/components/ui/hover-card";
+import { useState } from "react";
+import { Dialog } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import { fileCategory, fmtEta, fmtSpeed, prettyPair, prettySize } from "./lib";
 
@@ -62,93 +58,35 @@ export function PeerAvatar({ name, size = 44 }: { name: string; size?: number })
   );
 }
 
-/* ── three breathing dots after "connecting" ─────────────────── */
-export function ConnectingDots() {
-  return (
-    <span className="ml-1.5 inline-flex items-end gap-1" aria-hidden="true">
-      {[0, 1, 2].map((i) => (
-        <span
-          key={i}
-          className="h-1 w-1 rounded-full bg-[var(--kz-coral)]"
-          style={{
-            animation: "kz-dot 0.9s ease-in-out infinite",
-            animationDelay: `${i * 0.18}s`,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
-
-/* ── FingerprintHover — interactive HoverCard for room fingerprint ── */
+/** Session identity is not proof of the contents of a file. */
 export function FingerprintHover({ fingerprint }: { fingerprint: string }) {
+  const [open, setOpen] = useState(false);
   if (!fingerprint) return null;
   return (
-    <HoverCard openDelay={150} closeDelay={80}>
-      <HoverCardTrigger asChild>
-        <button
-          type="button"
-          className="kz-mono hidden cursor-help items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--kz-smoke)] transition-colors hover:bg-white/[0.04] hover:text-[var(--kz-mist)] sm:inline-flex"
-        >
-          <Fingerprint className="h-3 w-3 text-[var(--kz-coral)]" />
-          {fingerprint.slice(0, 9)}
-        </button>
-      </HoverCardTrigger>
-      <HoverCardContent
-        align="end"
-        sideOffset={8}
-        className="w-72 rounded-xl border border-[var(--kz-hairline-strong)] bg-[#111214]/95 p-3.5 text-[var(--kz-mist)] shadow-2xl backdrop-blur-xl"
+    <>
+      <button
+        type="button"
+        className="kz-mono inline-flex items-center gap-1 rounded-md p-1 text-[11px] text-[var(--kz-ash)] hover:bg-white/[0.04] hover:text-[var(--kz-mist)]"
+        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        aria-label="Show session ID"
       >
-        <div className="flex items-center gap-2">
-          <Fingerprint className="h-3.5 w-3.5 text-[var(--kz-coral)]" />
-          <span className="kz-mono text-[11px] uppercase tracking-wider text-[var(--kz-ash)]">
-            Session fingerprint
-          </span>
-        </div>
-        <p className="kz-mono mt-2 rounded-lg border border-[var(--kz-hairline)] bg-white/[0.03] px-2.5 py-1.5 text-center text-[12px] tracking-wider text-[var(--kz-mist)]">
-          {fingerprint}
-        </p>
-        <p className="kz-mono mt-2 text-[10.5px] leading-relaxed text-[var(--kz-smoke)]">
-          Derived from room code and file manifest. Both peers see this exact hash.
-        </p>
-      </HoverCardContent>
-    </HoverCard>
-  );
-}
-
-/* ── KeepTabNote — interactive status beacon with HoverCard ──── */
-export function KeepTabNote({ text }: { text?: string }) {
-  return (
-    <HoverCard openDelay={160} closeDelay={80}>
-      <HoverCardTrigger asChild>
-        <button
-          type="button"
-          className="kz-mono group inline-flex cursor-help items-center gap-2 rounded-lg px-2 py-1 text-left text-[11px] leading-snug text-amber-200/80 transition-colors hover:bg-amber-400/[0.06] hover:text-amber-200"
-          role="status"
-        >
-          <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-            <span className="absolute h-full w-full animate-ping rounded-full bg-amber-400/70" />
-            <span className="h-2 w-2 rounded-full bg-amber-400" />
-          </span>
-          <span>{text ?? "keep this tab open — the line closes with it"}</span>
-        </button>
-      </HoverCardTrigger>
-      <HoverCardContent
-        align="start"
-        sideOffset={8}
-        className="w-72 rounded-xl border border-[var(--kz-hairline-strong)] bg-[#111214]/95 p-3.5 text-[var(--kz-mist)] shadow-2xl backdrop-blur-xl"
-      >
-        <div className="flex items-center gap-2">
-          <Radio className="h-3.5 w-3.5 text-amber-400" />
-          <span className="kz-mono text-[11px] uppercase tracking-wider text-amber-200/90">
-            Live peer-to-peer line
-          </span>
-        </div>
-        <p className="kz-mono mt-1.5 text-[11px] leading-relaxed text-[var(--kz-smoke)]">
-          Files stream straight from your browser memory without touching any server disk. Closing this tab immediately closes the room.
-        </p>
-      </HoverCardContent>
-    </HoverCard>
+        <Fingerprint className="h-4 w-4 text-[var(--kz-coral)]" />
+        <span className="hidden sm:inline">{fingerprint.slice(0, 9)}</span>
+      </button>
+      {open && (
+        <Dialog label="Session ID" onClose={() => setOpen(false)}>
+          <div className="kz-key m-auto w-full max-w-sm p-5">
+            <h2 className="text-sm font-medium">Session ID</h2>
+            <p className="kz-mono mt-3 select-all break-all text-sm">{fingerprint}</p>
+            <p className="mt-3 text-xs leading-relaxed text-[var(--kz-ash)]">
+              Compare this ID with the other person to identify the room. It is not a file checksum.
+            </p>
+            <button type="button" className="kz-neutral-btn mt-4 w-full p-2 text-sm" onClick={() => setOpen(false)}>Close</button>
+          </div>
+        </Dialog>
+      )}
+    </>
   );
 }
 
@@ -177,11 +115,11 @@ export function TransferPanel({
   files: PanelFile[];
   doneLabel?: string;
   caption?: string;
-  fingerprint?: string;
 }) {
   const allDone = pct >= 100;
   return (
     <div className="kz-inset overflow-hidden">
+      <span className="sr-only" role="status">{allDone ? "All bytes received" : moved > 0 ? "Receiving files" : "Waiting for file data"}</span>
       <div className="px-4 pb-3.5 pt-4">
         <div className="flex items-baseline justify-between gap-3">
           <p className="kz-mono text-[28px] font-medium leading-none tracking-tight text-[var(--kz-mist)]">
@@ -194,7 +132,7 @@ export function TransferPanel({
             <span className="text-[var(--kz-ash)]">{fmtSpeed(bps)}</span>
             {" · "}
             {allDone ? (
-              <span className="text-emerald-400">delivered</span>
+              <span className="text-emerald-400">{doneLabel}</span>
             ) : etaMs > 0 ? (
               <span className="text-[var(--kz-ash)]">{fmtEta(etaMs)} left</span>
             ) : (
@@ -204,6 +142,7 @@ export function TransferPanel({
         </div>
         <div className="mt-3">
           <Progress
+            aria-label="Overall transfer progress"
             value={Math.min(100, pct)}
             className="h-1.5"
             indicatorClassName={
@@ -226,7 +165,7 @@ export function TransferPanel({
         aria-label="File progress"
       >
         {files.map((f, i) => {
-          const fPct = f.size > 0 ? Math.min(100, (f.done / f.size) * 100) : f.done >= 0 ? 100 : 0;
+          const fPct = f.size > 0 ? Math.min(100, (f.done / f.size) * 100) : allDone ? 100 : 0;
           const fDone = f.size > 0 ? fPct >= 100 : f.done > 0 || allDone;
           return (
             <li key={`${f.name}-${i}`} className="px-4 py-2.5">
@@ -244,6 +183,7 @@ export function TransferPanel({
               </div>
               <div className="mt-1.5">
                 <Progress
+                  aria-label={`Progress for ${f.name}, file ${i + 1}`}
                   value={fPct}
                   className="h-1"
                   indicatorClassName={

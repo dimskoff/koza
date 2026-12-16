@@ -10,14 +10,21 @@ function Progress({
   className,
   indicatorClassName,
   value,
+  max = 100,
   ...props
 }: React.ComponentProps<typeof ProgressPrimitive.Root> & {
   indicatorClassName?: string
 }) {
-  const clamped = Math.max(0, Math.min(100, value || 0))
+  const limit = Number.isFinite(max) && max && max > 0 ? max : 100
+  const bounded = typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(limit, value))
+    : null
+  const clamped = ((bounded ?? 0) / limit) * 100
   return (
     <ProgressPrimitive.Root
       data-slot="progress"
+      value={bounded}
+      max={limit}
       className={cn(
         "relative h-2 w-full overflow-hidden rounded-full bg-white/[0.07]",
         className
