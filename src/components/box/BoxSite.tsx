@@ -14,6 +14,13 @@ import { isSubPage } from "@/lib/pages";
 import { TransferCard } from "./TransferCard";
 import { BoxFooter, BoxNav } from "./Sections";
 
+/** Accept a pasted room link or a code with stray spaces. A maxLength would
+ * cut the paste before it can be cleaned up. */
+function readCode(input: string): string {
+  const code = /\/r\/([^/?#\s]+)/i.exec(input)?.[1] ?? input.replace(/\s+/g, "");
+  return code.slice(0, contract.roomCodeLength).toUpperCase();
+}
+
 function RoomCodeForm() {
   const [code, setCode] = useState("");
   const normalized = code.trim().toUpperCase();
@@ -39,13 +46,12 @@ function RoomCodeForm() {
             <input
               id="kz-room-code"
               value={code}
-              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              onChange={(event) => setCode(readCode(event.target.value))}
               placeholder="Room code"
               aria-label={`${roomCodeLength}-character room code`}
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="characters"
-              maxLength={roomCodeLength}
               aria-invalid={invalid}
               aria-describedby={invalid ? "code-error" : undefined}
               className="kz-mono h-11 w-full rounded-[inherit] bg-transparent px-3 text-center text-base uppercase tracking-widest placeholder:font-sans placeholder:text-sm placeholder:normal-case placeholder:tracking-normal placeholder:text-[var(--kz-smoke)]"
