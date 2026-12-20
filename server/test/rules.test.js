@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { validateRules, firstMatch, deviceOf, osOf, primaryLang } = require("../rules");
-const { createGeoLookup } = require("../geo");
+const { createGeoLookup, DATACENTER_RE } = require("../geo");
 
 const block = { action: "block" };
 const validate = (when) => validateRules([{ when, then: block }], {});
@@ -109,8 +109,21 @@ test("language weights and approximate device profiles are consistent", () => {
   assert.equal(deviceOf("Mozilla/5.0 (iPad; CPU OS 16_1)"), "tablet");
   assert.equal(deviceOf("Mozilla/5.0 (Windows NT 10.0)"), "desktop");
   assert.equal(deviceOf("TelegramBot"), "bot");
+  for (const ua of ["Mozilla/5.0 (compatible; Discordbot/2.0)", "Slack-ImgProxy (+https://api.slack.com/robots)", "WhatsApp/2.23"]) {
+    assert.equal(deviceOf(ua), "bot");
+  }
+  assert.equal(deviceOf("Mozilla/5.0 (Linux; Android 14; SM-S911B) Chrome/130.0 Mobile Safari/537.36 Telegram-Android/11.3.3 (Samsung)"), "mobile");
   assert.equal(osOf("Mozilla/5.0 (iPhone; CPU iPhone OS)"), "ios");
   assert.equal(deviceOf(""), "");
+});
+
+test("network owners that merely resemble a hosting name are not datacenters", () => {
+  for (const org of ["COLOMBIA TELECOMUNICACIONES S.A. ESP", "University of Colorado", "Amazonas Telecom", "Lawson Net"]) {
+    assert.equal(DATACENTER_RE.test(org), false, org);
+  }
+  for (const org of ["Amazon.com, Inc.", "AMAZON-02", "AWS EC2", "Colocation America", "ColoCrossing", "Example Colo"]) {
+    assert.equal(DATACENTER_RE.test(org), true, org);
+  }
 });
 
 test("visit boundaries, Unicode, leading zeros and empty parameters are literal", async () => {

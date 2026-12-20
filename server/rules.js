@@ -31,14 +31,16 @@ async function validateRules(input) {
 function deviceOf(ua) {
   const s = String(ua || "");
   if (!s) return "";
+  // In-app browsers (Telegram-Android, Slack, Discord) name their app too, but
+  // carry real visitors. The preview fetchers of those apps all contain "bot".
   if (
-    /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegram|discord|slack|curl|wget|python|httpclient|okhttp|go-http|headless/i.test(
+    /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|curl|wget|python|httpclient|okhttp|go-http|headless/i.test(
       s,
     )
   ) {
     return "bot";
   }
-  if (/ipad|tablet|kindle|silk|playbook|(android(?!.*mobile))/i.test(s)) return "tablet";
+  if (/ipad|tablet|kindle|silk|playbook|^(?=.*android)(?!.*mobile)/i.test(s)) return "tablet";
   if (/mobi|iphone|ipod|android.*mobile|windows phone|blackberry|opera mini/i.test(s)) return "mobile";
   return /windows|macintosh|linux|x11|cros/i.test(s) ? "desktop" : "";
 }
