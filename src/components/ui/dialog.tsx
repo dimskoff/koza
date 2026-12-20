@@ -19,6 +19,7 @@ export function Dialog({
   className?: string;
 }) {
   const panel = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
 
   useLayoutEffect(() => {
     const el = panel.current;
@@ -45,8 +46,10 @@ export function Dialog({
         event.preventDefault();
         onClose();
       }}
+      onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        // Selecting text and releasing outside the panel also ends in a backdrop click.
+        if (event.target === event.currentTarget && pressedBackdrop.current) onClose();
       }}
       onKeyDown={(event) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
