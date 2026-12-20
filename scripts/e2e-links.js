@@ -57,7 +57,7 @@ async function main() {
     await field("Link password").fill(password);
     const [response] = await Promise.all([
       page.waitForResponse((result) => isCreate(result.request())),
-      button("Shorten link").click(),
+      field("Link password").press("Enter"),
     ]);
     assert.equal(response.status(), 201);
     const { link } = await response.json();

@@ -80,6 +80,14 @@ async function main() {
     await field(0, "Action").selectOption("block");
     await field(0, "Block message").fill("This download is at capacity.");
     assert.ok(await apply.isEnabled());
+    // Releasing a text selection on the backdrop must not discard the draft.
+    const message = await field(0, "Block message").boundingBox();
+    await page.mouse.move(message.x + 40, message.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(5, 5);
+    await page.mouse.up();
+    assert.ok(await dialog.isVisible(), "A drag that started inside must keep the dialog open");
+    assert.equal(await field(0, "Block message").inputValue(), "This download is at capacity.");
     await close.focus();
     await page.keyboard.press("Shift+Tab");
     assert.ok(await focused(apply), "Shift+Tab wraps to Apply when enabled");
@@ -99,7 +107,7 @@ async function main() {
     await sampleVisitors.filter({ hasText: "iPhone" }).getByText("Use the original destination.").waitFor();
     await button("Remove rule 1").click();
     assert.ok(await apply.isDisabled(), "Removing an unsaved draft must not leave a phantom rule");
-    await close.click();
+    await page.mouse.click(5, 5);
     await closed();
 
     await page.setViewportSize({ width: 320, height: 680 });

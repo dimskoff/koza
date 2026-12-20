@@ -119,6 +119,29 @@ async function main() {
         for (const file of omitted) assert.ok((await warning.textContent()).includes(file.name));
       }
     };
+    await sender.goto(base);
+    await chooser.waitFor({ state: "attached" });
+    const codeField = sender.locator("#kz-room-code");
+    for (const pasted of [" abc 234 ", base + "/r/ABC234?from=chat"]) {
+      await codeField.fill("");
+      await codeField.focus();
+      await sender.keyboard.insertText(pasted); // Like a paste, subject to maxLength.
+      assert.equal(await codeField.inputValue(), "ABC234");
+      assert.ok(await sender.getByRole("button", { name: "Join" }).isEnabled());
+    }
+    await codeField.fill("");
+    // A script cannot drop a real directory, so only its entry is simulated.
+    await sender.evaluate(() => {
+      const prototype = globalThis.DataTransferItem.prototype;
+      const original = prototype.webkitGetAsEntry;
+      prototype.webkitGetAsEntry = function entry() {
+        return this.getAsFile()?.name === "folder" ? { isDirectory: true } : original.call(this);
+      };
+    });
+    await drop(sender, [specimen("folder"), specimen("kept.txt")]);
+    await sender.getByText(/Folders can’t be sent/).waitFor();
+    await check(1);
+    assert.deepEqual(await names(staged), ["kept.txt"]);
     for (const source of ["chooser", "drop"]) {
       const add = (files) => source === "chooser" ? chooser.setInputFiles(files) : drop(sender, files);
       for (const count of [0, 1, limit, limit + 1]) {
