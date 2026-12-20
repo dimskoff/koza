@@ -118,6 +118,19 @@ test("blocklist updates keep a verified snapshot until removal and never read fi
   assert.equal(policy.status().ok, true);
 });
 
+test("configured domains are normalized like the blocklist file", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const policy = createDestinationPolicy({
+    configured: ["пример.рф", "dotted.example.", "https://typo.example/"], readFile: async () => Buffer.from(""),
+  });
+  t.after(policy.dispose);
+  for (const host of ["пример.рф", "sub.пример.рф", "dotted.example", "www.dotted.example."]) {
+    assert.match(await policy.check(["https://" + host + "/"], AbortSignal.timeout(1000)), /blocked/);
+  }
+  assert.equal(await policy.check(["https://typo.example/"], AbortSignal.timeout(1000)), null);
+  assert.equal(warn.mock.callCount(), 1);
+});
+
 test("one deduplicated destination batch uses a deadline and an explicit provider error", async (t) => {
   let calls = 0;
   let mode = "ok";

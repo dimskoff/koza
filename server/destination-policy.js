@@ -35,11 +35,25 @@ function parseDomains(text) {
   }))];
 }
 
+// The environment list gets the same normalization as the file. A typo there
+// must not stop the service or disable the remaining entries.
+function configuredDomains(entries) {
+  return entries.flatMap((entry) => {
+    try {
+      return parseDomains(entry);
+    } catch {
+      console.warn("[koza] ignoring invalid KOZA_BLOCKED_DOMAINS entry:", entry);
+      return [];
+    }
+  });
+}
+
 function createDestinationPolicy({
-  blocklistFile, configured = [], hosts = [], key, version,
+  blocklistFile, configured: entries = [], hosts = [], key, version,
   readFile = fs.readFile, fetchImpl = fetch, refreshMs = 30_000, lookupMs = 3000, now = Date.now,
 }) {
   const own = hosts.map((h) => new URL("http://" + h).hostname.replace(/\.$/, ""));
+  const configured = configuredDomains(entries);
   let domains = null;
   let updatedAt = null;
   let stale = false;
