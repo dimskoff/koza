@@ -102,6 +102,21 @@ function PasswordInput({ password, invalid, onChange }: {
   );
 }
 
+/** Browsers report a dropped folder as an unreadable file. */
+function droppedFiles({ items, files }: DataTransfer) {
+  const accepted: File[] = [];
+  let folders = 0;
+  for (const item of Array.from(items)) {
+    if (item.kind !== "file") continue;
+    if (item.webkitGetAsEntry?.()?.isDirectory) folders++;
+    else {
+      const file = item.getAsFile();
+      if (file) accepted.push(file);
+    }
+  }
+  return { folders, files: accepted.length || folders ? accepted : Array.from(files) };
+}
+
 /** A small, local folder mark. The two sheets lift when the drop target is active. */
 function DropMark() {
   return (
@@ -232,9 +247,8 @@ export function TransferCard({ receiveForm }: { receiveForm: ReactNode }) {
     setErrorReason("");
   };
 
-  const addFiles = (list: FileList | null) => {
-    if (!list?.length || busy.current || session.current) return;
-    const incoming = Array.from(list);
+  const addFiles = (incoming: File[]) => {
+    if (!incoming.length || busy.current || session.current) return;
     const accepted = incoming.slice(0, MAX_FILES - staged.length);
     setSkipped(incoming.slice(accepted.length).map((file) => file.name));
     if (!accepted.length) return;
@@ -362,13 +376,15 @@ export function TransferCard({ receiveForm }: { receiveForm: ReactNode }) {
             onDrop={(event) => {
               event.preventDefault();
               setDragging(false);
-              addFiles(event.dataTransfer.files);
+              const dropped = droppedFiles(event.dataTransfer);
+              if (dropped.folders && !creating) toast.error("Folders can’t be sent. Add the files inside or a ZIP archive.");
+              addFiles(dropped.files);
             }}
           >
             <span className="sr-only" role="status">{!empty && `Selected: ${fileSummary}`}</span>
             <input ref={inputRef} data-testid="box-files" type="file" multiple hidden
               onChange={(event) => {
-                addFiles(event.target.files);
+                addFiles(Array.from(event.target.files ?? []));
                 event.target.value = "";
               }} />
             {empty ? (
