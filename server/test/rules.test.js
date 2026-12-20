@@ -37,6 +37,14 @@ test("whole number and subnet bounds do not silently round, truncate or accept e
   }
 });
 
+test("country rules accept only codes a lookup can return", async () => {
+  for (const value of ["USA", "ru, rus", "en-us"]) {
+    await assert.rejects(validate([{ field: "country", op: "is_not", value }]), /two-letter/);
+  }
+  assert.equal((await validate([{ field: "country", op: "is", value: "RU, us" }]))[0].when[0].value, "ru,us");
+  await validate([{ field: "language", op: "is", value: "en-us" }]);
+});
+
 test("unknown geo data matches neither affirmative nor negative conditions", async (t) => {
   let requests = 0;
   const disabled = createGeoLookup({ disabled: true, readJson: () => { requests++; } });

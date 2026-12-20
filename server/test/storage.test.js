@@ -98,7 +98,7 @@ test("legacy rule and destination damage never creates a partial database", (t) 
   }
   const compatible = {
     ...link(), url: "https://example.com/" + encodeURIComponent("чай".repeat(300)),
-    rules: [{ ...rule, when: [{ field: "random", op: "lt", value: "100" }] }],
+    rules: [{ ...rule, when: [{ field: "random", op: "lt", value: "100" }, { field: "country", op: "is", value: "usa" }] }],
   };
   fs.writeFileSync(s.file, JSON.stringify({ links: { teapot: compatible }, rooms: {} }));
   const imported = s.open().getLink("teapot");

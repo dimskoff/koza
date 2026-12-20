@@ -157,6 +157,11 @@ function validateCondition(c, where) {
       if (!codes.length || codes.some((s) => !/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(s))) {
         throw new RuleError(`${where}: use codes like RU, US, DE`);
       }
+      // Lookups return two-letter codes. "USA" would never match, and
+      // "is not USA" would match everyone.
+      if (field === "country" && codes.some((s) => s.length !== 2)) {
+        throw new RuleError(`${where}: use two-letter country codes like RU, US, DE`);
+      }
       out.value = codes.join(",");
       break;
     }

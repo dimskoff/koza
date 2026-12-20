@@ -52,7 +52,8 @@ function validCondition(c) {
   // those saved decisions, but creation now permits only 1–99.
   if (c?.field === "random" && c.op === "lt" && (c.value === "0" || c.value === "100")) return true;
   try {
-    const checked = validateCondition(c, "stored condition");
+    // Earlier versions saved longer country codes. They must not block startup.
+    const checked = validateCondition(c?.field === "country" ? { ...c, field: "language" } : c, "stored condition");
     return checked.value === c.value && checked.key === c.key;
   } catch {
     return false;
