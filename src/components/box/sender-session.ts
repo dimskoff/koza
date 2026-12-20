@@ -148,7 +148,7 @@ export class SenderSession {
         // Keep the receipt channel briefly available for duplicate final ACKs.
         peer.release = setTimeout(() => engine.dispose(), 3500);
       },
-      onError: (reason) => stop("failed", reason),
+      onError: (reason) => reason === "no-peer" ? stop("left") : stop("failed", reason),
     });
     const peer: Peer = { row, engine, meter: new SpeedMeter() };
     this.peers.set(id, peer);

@@ -308,6 +308,27 @@ test("room discovery rejoins without starting an existing peer twice", () => fix
   } finally { lobby.dispose(); }
 }));
 
+test("a lobby reconnect does not abandon a receiver that is already pairing", () => fixture(async (sockets) => {
+  const seen = [];
+  const left = [];
+  const lobby = new BoxLobby({
+    onReady: noop, onError: assert.fail, onReceiverLeft: (id) => left.push(id), onReceiverJoined: (id) => seen.push(id),
+  });
+  try {
+    lobby.connect("ABCDEF", "test-token");
+    sockets[0].open();
+    sockets[0].receive({ type: "joined", receivers: ["pairing", "waiting"] });
+    sockets[0].close();
+    await delay(550);
+    sockets[1].open();
+    sockets[1].receive({ type: "joined", receivers: ["waiting"] });
+    assert.deepEqual(left, []);
+    sockets[1].receive({ type: "receiver-left", peer: "waiting" });
+    assert.deepEqual(left, ["waiting"]);
+    assert.deepEqual(seen, ["pairing", "waiting"]);
+  } finally { lobby.dispose(); }
+}));
+
 test("planned lobby drain pauses discovery without reporting a closed room", () => fixture(async (sockets) => {
   const errors = [];
   const lobby = new BoxLobby({

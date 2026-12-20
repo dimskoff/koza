@@ -402,12 +402,9 @@ export class BoxLobby {
             this.attempts = 0;
             this.ev.onReady();
             const waiting = new Set(Array.isArray(msg.receivers) ? msg.receivers : []);
-            for (const peer of this.peers) {
-              if (!waiting.has(peer)) {
-                this.peers.delete(peer);
-                this.ev.onReceiverLeft(peer);
-              }
-            }
+            // The server lists only receivers without a sender. A missing one may
+            // be pairing right now; its own socket reports a real departure.
+            for (const peer of this.peers) if (!waiting.has(peer)) this.peers.delete(peer);
             waiting.forEach(seen);
           } else if (msg.type === "receiver-joined") {
             seen(msg.peer);
