@@ -66,6 +66,22 @@ test("HTTP forwards exact binary and empty payloads and distinguishes forwarding
   assert.equal(info.room.bytes_relayed, bytes.length);
 });
 
+test("a locked HTTP download accepts a non-ASCII password in UTF-8 or Latin-1", async (t) => {
+  const { call, post } = await startBox(t);
+  for (const [password, encoding] of [["пароль", "utf8"], ["café", "utf8"], ["café", "latin1"]]) {
+    const { room, sender_token } = await (await post("box/rooms", { files: [{ name: "a", size: 2 }], password })).json();
+    const path = "box/stream/" + room.code + "/0";
+    const header = (text) => ({ "x-koza-password": Buffer.from(text, encoding).toString("latin1") });
+    assert.equal((await call(path, { headers: header("naïve") })).status, 403);
+    const [download] = await Promise.all([
+      call(path, { headers: header(password) }),
+      call(path, { method: "PUT", headers: { "x-koza-token": sender_token }, body: "hi" }),
+    ]);
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "hi");
+  }
+});
+
 test("owner cancellation ends an in-progress HTTP relay and releases its active slot", async (t) => {
   const { call, post } = await startBox(t);
   const files = [{ name: "text", size: 8 }];

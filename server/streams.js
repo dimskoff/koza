@@ -13,6 +13,14 @@ function disposition(name) {
   return "attachment; filename*=UTF-8''" + safe;
 }
 
+// Node exposes header bytes as Latin-1, while curl sends a typed password as
+// UTF-8. Browsers can only send Latin-1, so keep that reading as a fallback.
+function headerText(value) {
+  const bytes = Buffer.from(value, "latin1");
+  const text = bytes.toString("utf8");
+  return Buffer.from(text).equals(bytes) ? text : value;
+}
+
 // Delay just the final chunk until EOF. Even if the upload is chunked, a
 // receiver cannot see a complete Content-Length before the size check passes.
 function exactLength(expected) {
@@ -158,8 +166,8 @@ function createStreamRelay({
       side = "sender";
     } else if (req.method === "GET") {
       if (!allowRate(req, "stream", 60, 60_000)) return error(429, "rate limit exceeded");
-      const password = req.headers["x-koza-password"];
-      if (room.password && (!password || !(await verifyPass(room.password, password.trim())))) {
+      const password = headerText(req.headers["x-koza-password"] ?? "").trim();
+      if (room.password && (!password || !(await verifyPass(room.password, password)))) {
         return error(403, "wrong password");
       }
       side = "receiver";
