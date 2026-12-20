@@ -273,6 +273,10 @@ export function Shortener() {
     toast.success("Link copied");
   };
 
+  const submitOnEnter = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) void shorten();
+  };
+
   const working = phase === "working";
   const isDone = phase === "done" && result !== null;
 
@@ -360,9 +364,7 @@ export function Shortener() {
                 ref={inputRef}
                 value={destination}
                 onChange={(e) => setDestination(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) void shorten();
-                }}
+                onKeyDown={submitOnEnter}
                 type="text"
                 inputMode="url"
                 enterKeyHint="go"
@@ -465,6 +467,7 @@ export function Shortener() {
                         setSlug(e.target.value.toLowerCase());
                         setConflict("");
                       }}
+                      onKeyDown={submitOnEnter}
                       placeholder="my-link"
                       maxLength={32}
                       spellCheck={false}
@@ -499,6 +502,7 @@ export function Shortener() {
                           setPassword(e.target.value);
                           setPasswordError("");
                         }}
+                        onKeyDown={submitOnEnter}
                         type={showPassword ? "text" : "password"}
                         placeholder={`min ${contract.minPasswordLength} characters`}
                         aria-label="Link password"
