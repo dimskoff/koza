@@ -26,8 +26,9 @@ const MAX_INFLIGHT = 64;
 /* network owners that are clouds / hosters / VPN infrastructure */
 const DATACENTER_RE = new RegExp(
   [
-    "amazon",
-    "aws",
+    // Whole words: Amazonas, Lawson, Colombia and Colorado are not clouds.
+    "\\bamazon(?:aws)?\\b",
+    "\\baws\\b",
     "google",
     "microsoft",
     "azure",
@@ -81,7 +82,8 @@ const DATACENTER_RE = new RegExp(
     "server",
     "vps",
     "cloud",
-    "colo",
+    "\\bcolo\\b",
+    "colocat",
   ].join("|"),
   "i",
 );
