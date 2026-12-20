@@ -65,6 +65,12 @@ function decodeParam(raw) {
   }
 }
 
+/* App links are stored exactly as typed, so they may hold characters that
+ * writeHead() rejects. Escape only those; existing escapes stay untouched. */
+function locationHeader(url) {
+  return url.toWellFormed().replace(/[^\x21-\x7e]+/g, encodeURIComponent);
+}
+
 /* new URL() throws on request targets like "//" or "//:1". Outside a try that
  * was an unhandled rejection — a single `GET //` took the whole process down. */
 function parseRequestUrl(raw) {
@@ -120,4 +126,4 @@ function createHttpHelpers({ CORS_ORIGINS, TRUST_PROXY }) {
   return { clientIp, corsHeaders, sendJson };
 }
 
-module.exports = { HttpError, SECURITY_HEADERS, readJson, decodeParam, parseRequestUrl, createHttpHelpers };
+module.exports = { HttpError, SECURITY_HEADERS, readJson, decodeParam, locationHeader, parseRequestUrl, createHttpHelpers };

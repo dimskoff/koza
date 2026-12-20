@@ -19,7 +19,7 @@ const { createGeoLookup } = require("./geo");
 
 const { readConfig } = require("./config");
 const { apiIndex, serviceStats } = require("./service-info");
-const { HttpError, SECURITY_HEADERS, readJson, decodeParam, parseRequestUrl, createHttpHelpers } = require("./http-support");
+const { HttpError, SECURITY_HEADERS, readJson, decodeParam, locationHeader, parseRequestUrl, createHttpHelpers } = require("./http-support");
 
 const scryptAsync = util.promisify(crypto.scrypt);
 const VERSION = require("./package.json").version;
@@ -366,7 +366,7 @@ function createApp({
         if (link) {
           const d = await resolveLink(link, req, { query: url.search.slice(1) });
           if (d.type === "redirect") {
-            res.writeHead(302, { location: d.url, "cache-control": "no-store", ...SECURITY_HEADERS });
+            res.writeHead(302, { location: locationHeader(d.url), "cache-control": "no-store", ...SECURITY_HEADERS });
             return res.end();
           }
           if (d.type === "password") {

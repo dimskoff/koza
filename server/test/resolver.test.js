@@ -7,6 +7,7 @@ const { randomUUID, scryptSync } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { apiFixture } = require("./api-helper.cjs");
+const { startBox } = require("./box-fixture");
 const { createResolver } = require("../resolver");
 
 const url = "https://example.com/destination";
@@ -140,6 +141,14 @@ test("direct GET and resolve see empty, repeated and Unicode query parameters wi
   assert.equal((await api.post("/links/query-test/resolve", { query: long })).status, 414);
   assert.equal((await api.request("/query-test?" + long)).status, 414);
   assert.equal((await api.post("/links/query-test/resolve", { query: {} })).status, 400);
+});
+
+test("direct redirects escape Unicode app links instead of failing after counting the visit", async (t) => {
+  const { post, base } = await startBox(t);
+  const { link } = await (await post("shorten", { url: "tg://resolve?text=привет%20мир" })).json();
+  const response = await fetch(base + "/" + link.slug, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), "tg://resolve?text=" + encodeURIComponent("привет") + "%20" + encodeURIComponent("мир"));
 });
 
 test("one opening freezes random, geographic and burst inputs; retries expire and do not spend a second slot", async (t) => {
